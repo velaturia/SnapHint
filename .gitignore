@@ -1,0 +1,27 @@
+# Virtual environments & build artifacts
+.venv/
+.venv-build/
+build/
+dist/
+release/
+packaging/vendor/
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local user config, secrets & logs (never commit!)
+config.json
+config.corrupt.json
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
