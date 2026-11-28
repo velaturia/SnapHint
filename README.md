@@ -4,11 +4,11 @@
 
 给 Windows 的轻量截图工具。框选一块屏幕，就能标注、提取文字、原位翻译，或请 AI 解释画面。
 
-**[下载 Windows 便携版](https://github.com/velaturia/SnapHint/releases/latest)** · [下载演示 MP4](docs/media/demo.mp4?raw=true)
+**[下载 Windows 便携版](https://github.com/velaturia/SnapHint/releases/latest)**
 
 ## 16 秒演示
 
-[![16 秒动态预览：AI 解惑、图内取字、原位翻译与区域录屏](docs/media/demo-preview.webp)](docs/media/demo.mp4?raw=true)
+![16 秒动态预览：AI 解惑、图内取字、原位翻译与区域录屏](docs/media/demo-preview.webp)
 
 ## 功能一览
 

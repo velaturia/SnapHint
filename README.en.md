@@ -4,11 +4,11 @@
 
 A lightweight Windows screenshot tool. Select any region to annotate it, copy text in place, translate it, or ask AI about what you see.
 
-**[Download for Windows](https://github.com/velaturia/SnapHint/releases/latest)** · [Download the demo MP4](docs/media/demo.mp4?raw=true)
+**[Download for Windows](https://github.com/velaturia/SnapHint/releases/latest)**
 
 ## 16-second demo
 
-[![16-second animated demo: Ask AI, copy text, translate in place, and record a region](docs/media/demo-preview.webp)](docs/media/demo.mp4?raw=true)
+![16-second animated demo: Ask AI, copy text, translate in place, and record a region](docs/media/demo-preview.webp)
 
 ## What you can do
 
