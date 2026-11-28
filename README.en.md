@@ -8,19 +8,19 @@ A lightweight Windows screenshot tool. Select any region to annotate it, copy te
 
 ## 16-second demo
 
-https://github.com/user-attachments/assets/418bfc4c-b978-4a48-862c-15450d2dc9f4
+[![16-second animated demo: Ask AI, copy text, translate in place, and record a region](docs/media/demo-preview.webp)](docs/media/demo.mp4?raw=true)
 
 ## What you can do
 
-| Capture and annotate | Copy text in place |
+| Ask AI about a screenshot | Copy text in place |
 | --- | --- |
-| [![An annotation toolbar below a selected region and a red arrow pointing at a detail](docs/media/capture.webp)](docs/media/capture.webp) | [![A highlighted line of text inside a pinned screenshot with a floating copy button](docs/media/live-text.webp)](docs/media/live-text.webp) |
-| Press **Alt + A** and select a region. Add arrows, draw, type, or pixelate details. | Drag across the text you want and copy it straight from the image. |
+| [![An answer card beside the screenshot with suggested follow-up questions](docs/media/ai-ask.webp)](docs/media/ai-ask.webp) | [![A highlighted line of text inside a pinned screenshot with a floating copy button](docs/media/live-text.webp)](docs/media/live-text.webp) |
+| Select a region and click **AI 解惑** to get an explanation and see suggestions for follow-up questions. | Drag across the text you want and copy it straight from the image. |
 | **Translate in place** | **Record a region** |
 | [![Chinese text displayed in the same position as the original English text](docs/media/translation.webp)](docs/media/translation.webp) | [![Recording toolbar with MP4, GIF, frame rate, and system audio options](docs/media/recording.webp)](docs/media/recording.webp) |
 | Read translations on top of the original and press **Space** to switch between them. | Record a region as **MP4** or **GIF**, then trim it or adjust playback speed. |
 
-The demo uses a staged desktop, a sample document, and example OCR and translation results.
+The demo uses a staged desktop, a sample document, and example AI, OCR, and translation results.
 
 ## Get started
 

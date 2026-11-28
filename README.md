@@ -8,19 +8,19 @@
 
 ## 16 秒演示
 
-https://github.com/user-attachments/assets/418bfc4c-b978-4a48-862c-15450d2dc9f4
+[![16 秒动态预览：AI 解惑、图内取字、原位翻译与区域录屏](docs/media/demo-preview.webp)](docs/media/demo.mp4?raw=true)
 
 ## 功能一览
 
-| 框选与标注 | 图内取字 |
+| 一键 AI 解惑 | 图内取字 |
 | --- | --- |
-| [![选区下方的标注工具栏和指向画面重点的红色箭头](docs/media/capture.webp)](docs/media/capture.webp) | [![在截图内选中一行文字，浮动栏提供复制选中按钮](docs/media/live-text.webp)](docs/media/live-text.webp) |
-| 按 **Alt + A** 框选区域，用箭头、画笔、文字或马赛克处理截图。 | 在图里拖选所需文字，直接复制到剪贴板。 |
+| [![截图旁的 AI 解惑卡片展示回答和可点击的追问建议](docs/media/ai-ask.webp)](docs/media/ai-ask.webp) | [![在截图内选中一行文字，浮动栏提供复制选中按钮](docs/media/live-text.webp)](docs/media/live-text.webp) |
+| 框选画面后点 **AI 解惑**，直接看回答，也可以点下方的建议继续问。 | 在图里拖选所需文字，直接复制到剪贴板。 |
 | **原位翻译** | **区域录屏** |
 | [![原图上的英文段落在原位显示为中文译文](docs/media/translation.webp)](docs/media/translation.webp) | [![录屏工具栏显示 MP4、GIF、帧率和系统声音选项](docs/media/recording.webp)](docs/media/recording.webp) |
 | 译文覆盖在原文位置，按 **空格**在原图和译文之间切换。 | 录制选区为 **MP4** 或 **GIF**，录完可裁剪或调倍速。 |
 
-演示使用自制浅色桌面与示例文档。取字和翻译画面使用示例结果。
+演示使用自制浅色桌面与示例文档。AI 回答、取字和翻译画面使用示例结果。
 
 ## 开始使用
 
