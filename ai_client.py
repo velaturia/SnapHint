@@ -139,21 +139,18 @@ def _resolve_image_refs(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def build_image_user_message(png_bytes: bytes | QImage, text: str) -> dict[str, Any]:
+    return build_images_user_message([png_bytes], text)
+
+
+def build_images_user_message(images: list[bytes | QImage], text: str) -> dict[str, Any]:
     # Encoding (scale + PNG/JPEG) can take 100-300 ms for large captures, so it is
     # deferred to AIStreamWorker instead of blocking the UI thread here.
-    return {
-        "role": "user",
-        "content": [
-            {
-                "type": "image_url",
-                "image_url": {"url": _RawImageRef(png_bytes)},
-            },
-            {
-                "type": "text",
-                "text": text,
-            },
-        ],
-    }
+    parts: list[dict[str, Any]] = [
+        {"type": "image_url", "image_url": {"url": _RawImageRef(img)}}
+        for img in images
+    ]
+    parts.append({"type": "text", "text": text})
+    return {"role": "user", "content": parts}
 
 
 def _uses_openai_responses(base_url: str) -> bool:

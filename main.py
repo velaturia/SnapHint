@@ -14,7 +14,7 @@ import sys
 from PySide6.QtCore import QDir, QLockFile, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
 from app_paths import assets_dir
 from background_tasks import background_tasks
@@ -143,6 +143,9 @@ class SnapAIApp:
         self._app = app
         self._quitting = False
         self._record_start_pending = False
+        self._followup_capture_pending = False
+        self._followup_capture_target: ResultPopup | None = None
+        self._followup_hidden_windows: list[QWidget] = []
         self._cfg = load_config()
         self._overlay: CaptureSession | None = None
         self._prepared_toolbar: FloatingToolbar | None = None
@@ -252,7 +255,7 @@ class SnapAIApp:
             self._tray.showMessage("设置保存失败", str(exc), QSystemTrayIcon.MessageIcon.Warning, 4000)
 
     def start_capture(self) -> None:
-        if self._quitting or self._record_start_pending:
+        if self._quitting or self._record_start_pending or getattr(self, "_followup_capture_pending", False):
             return
         if self._recorder is not None:
             self._recorder.raise_controls()
@@ -366,6 +369,7 @@ class SnapAIApp:
             pin_window=pin,
         )
         popup.closed.connect(self._on_popup_closed)
+        popup.followup_capture_requested.connect(self._on_followup_capture_requested)
         self._popups.append(popup)
         if popup.is_deferred_hidden:
             pin.raise_()
@@ -379,6 +383,61 @@ class SnapAIApp:
     def _on_popup_closed(self, popup: ResultPopup) -> None:
         if popup in self._popups:
             self._popups.remove(popup)
+        if self._followup_capture_target is popup:
+            self._followup_capture_target = None
+            self._followup_hidden_windows = [w for w in self._followup_hidden_windows if w is not popup]
+
+    def _on_followup_capture_requested(self, popup: ResultPopup) -> None:
+        if (
+            self._quitting
+            or self._record_start_pending
+            or self._followup_capture_pending
+            or self._overlay is not None
+            or self._recorder is not None
+        ):
+            return
+        self._followup_capture_pending = True
+        self._followup_capture_target = popup
+        hidden: list[QWidget] = []
+        for win in (popup, popup.pin_window):
+            if win is not None and win.isVisible():
+                win.hide()
+                hidden.append(win)
+        self._followup_hidden_windows = hidden
+        QTimer.singleShot(70, self._app, self._begin_followup_capture)
+
+    def _restore_followup_windows(self) -> None:
+        target = self._followup_capture_target
+        hidden = list(self._followup_hidden_windows)
+        self._followup_hidden_windows.clear()
+        self._followup_capture_target = None
+        for win in reversed(hidden):
+            win.show()
+        if target is not None and target in self._popups:
+            target.show()
+            target.raise_()
+            target.activateWindow()
+            target.focus_followup_input()
+
+    def _begin_followup_capture(self) -> None:
+        self._followup_capture_pending = False
+        if self._quitting or self._followup_capture_target is None or self._overlay is not None:
+            self._restore_followup_windows()
+            return
+        overlay = CaptureSession(self._cfg.save_dir, prefetch_ocr=False, pick_image_only=True)
+        overlay.image_picked.connect(self._on_followup_image_picked)
+        overlay.closed.connect(self._on_followup_overlay_closed)
+        self._overlay = overlay
+        overlay.start()
+
+    def _on_followup_image_picked(self, image: QImage) -> None:
+        target = self._followup_capture_target
+        if target is not None and target in self._popups:
+            target.attach_followup_image(image)
+
+    def _on_followup_overlay_closed(self) -> None:
+        self._overlay = None
+        self._restore_followup_windows()
 
     def open_settings(self) -> None:
         if self._settings_dlg is not None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import html
 import re
 import time
@@ -7,7 +8,7 @@ from dataclasses import replace
 from typing import Any
 
 import markdown
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPoint, QRect, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
@@ -19,6 +20,7 @@ from PySide6.QtGui import (
     QMouseEvent,
     QPainter,
     QPen,
+    QPixmap,
     QShortcut,
     QTextBlockFormat,
     QTextCharFormat,
@@ -38,7 +40,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ai_client import AIInPlaceTranslateWorker, AIStreamWorker, build_image_user_message
+from ai_client import (
+    AIInPlaceTranslateWorker,
+    AIStreamWorker,
+    build_image_user_message,
+    build_images_user_message,
+)
 from background_tasks import background_tasks
 from config import AppConfig, DEFAULT_ANNOTATE_PROMPT, DEFAULT_EXPLAIN_PROMPT, DEFAULT_EXPLAIN_SYSTEM_PROMPT
 from local_services import GoogleTranslateWorker, LocalOCRWorker
@@ -258,8 +265,28 @@ def _md_to_html_with_copy_blocks(md_text: str, code_blocks: list[str]) -> str:
     return _CODE_PLACEHOLDER.sub(lambda match: placeholders.get(match.group(1) or match.group(2), match[0]), rendered)
 
 
+def _image_thumb_data_url(img: QImage, max_w: int = 160, max_h: int = 108) -> str:
+    if img.isNull():
+        return ""
+    scaled = img.scaled(
+        max_w,
+        max_h,
+        Qt.AspectRatioMode.KeepAspectRatio,
+        Qt.TransformationMode.SmoothTransformation,
+    )
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    scaled.save(buf, "PNG")
+    b64 = base64.b64encode(bytes(buf.data())).decode("ascii")
+    return f"data:image/png;base64,{b64}"
+
+
+_MAX_FOLLOWUP_IMAGES = 3
+
+
 class ResultPopup(FloatingSurface):
     closed = Signal(object)
+    followup_capture_requested = Signal(object)
 
     def __init__(
         self,
@@ -306,6 +333,7 @@ class ResultPopup(FloatingSurface):
 
         self._messages: list[dict[str, Any]] = []
         self._turns: list[dict[str, Any]] = []
+        self._pending_images: list[QImage] = []
         self._code_blocks: list[str] = []
         self._streaming_content = ""
         self._streaming_reasoning = ""
@@ -370,6 +398,66 @@ class ResultPopup(FloatingSurface):
         self._btn_send.setProperty("stopping", stopping)
         self._btn_send.style().unpolish(self._btn_send)
         self._btn_send.style().polish(self._btn_send)
+        if hasattr(self, "_btn_attach"):
+            self._btn_attach.setEnabled(not stopping)
+
+    @property
+    def pin_window(self) -> PinnedShotWindow | None:
+        return self._pin_window
+
+    def focus_followup_input(self) -> None:
+        self._input.setFocus()
+
+    def attach_followup_image(self, image: QImage) -> bool:
+        if image.isNull():
+            return False
+        if len(self._pending_images) >= _MAX_FOLLOWUP_IMAGES:
+            self._pending_images.pop(0)
+        self._pending_images.append(image.copy())
+        self._refresh_attach_bar()
+        self._input.setFocus()
+        return True
+
+    def _remove_pending_image(self, index: int) -> None:
+        if 0 <= index < len(self._pending_images):
+            self._pending_images.pop(index)
+            self._refresh_attach_bar()
+
+    def _refresh_attach_bar(self) -> None:
+        while self._attach_lay.count():
+            item = self._attach_lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        if not self._pending_images:
+            self._attach_bar.hide()
+            return
+        for idx, img in enumerate(self._pending_images):
+            pill = QFrame()
+            pill.setObjectName("AttachPill")
+            p_lay = QHBoxLayout(pill)
+            p_lay.setContentsMargins(4, 3, 4, 3)
+            p_lay.setSpacing(4)
+            thumb = QLabel()
+            pm = QPixmap.fromImage(
+                img.scaled(48, 32, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            )
+            thumb.setPixmap(pm)
+            thumb.setFixedSize(pm.size())
+            p_lay.addWidget(thumb)
+            btn_rm = QPushButton("×")
+            btn_rm.setObjectName("AttachRemoveBtn")
+            btn_rm.setFixedSize(18, 18)
+            btn_rm.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_rm.setToolTip("移除这张附加截图")
+            btn_rm.clicked.connect(lambda _=False, i=idx: self._remove_pending_image(i))
+            p_lay.addWidget(btn_rm)
+            self._attach_lay.addWidget(pill)
+        hint = QLabel(f"已附 {len(self._pending_images)} 张新截图")
+        hint.setObjectName("AttachHint")
+        self._attach_lay.addWidget(hint)
+        self._attach_lay.addStretch(1)
+        self._attach_bar.show()
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
@@ -503,6 +591,15 @@ class ResultPopup(FloatingSurface):
         self._suggest_bar.hide()
         lay.addWidget(self._suggest_bar)
 
+        # ── 3.8 Pending follow-up screenshot strip ───────────────────────
+        self._attach_bar = QFrame()
+        self._attach_bar.setObjectName("AttachBar")
+        self._attach_lay = QHBoxLayout(self._attach_bar)
+        self._attach_lay.setContentsMargins(15, 6, 15, 4)
+        self._attach_lay.setSpacing(6)
+        self._attach_bar.hide()
+        lay.addWidget(self._attach_bar)
+
         # ── 4. Quiet optional follow-up footer ────────────────────────────
         footer_bar = QFrame()
         footer_bar.setObjectName("FooterBar")
@@ -510,10 +607,19 @@ class ResultPopup(FloatingSurface):
         foot.setContentsMargins(15, 11, 10, 11)
         foot.setSpacing(7)
 
+        self._btn_attach = QPushButton("补图")
+        self._btn_attach.setObjectName("AttachBtn")
+        self._btn_attach.setAccessibleName("截取新图追问")
+        self._btn_attach.setToolTip("截取新图追加到当前对话（也可在输入框按 Ctrl+V 贴图）")
+        self._btn_attach.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_attach.clicked.connect(lambda: self.followup_capture_requested.emit(self))
+        foot.addWidget(self._btn_attach)
+
         self._input = QLineEdit()
         self._input.setObjectName("FollowInput")
-        self._input.setPlaceholderText("继续问这张截图…")
+        self._input.setPlaceholderText("继续问，或点左侧补图 / Ctrl+V 贴新图…")
         self._input.setAccessibleName("追问输入框")
+        self._input.installEventFilter(self)
         self._input.returnPressed.connect(self._on_send_clicked)
         foot.addWidget(self._input, 1)
 
@@ -701,6 +807,50 @@ class ResultPopup(FloatingSurface):
                 background: #EAF3FF;
                 border-color: rgba(0, 122, 255, 85);
                 color: #0066D6;
+            }
+            QFrame#AttachBar {
+                background-color: #F8F8FA;
+                border-top: 1px solid rgba(15, 23, 42, 10);
+            }
+            QFrame#AttachPill {
+                background: #FFFFFF;
+                border: 1px solid rgba(15, 23, 42, 22);
+                border-radius: 8px;
+            }
+            QPushButton#AttachRemoveBtn {
+                background: transparent;
+                color: #8E8E93;
+                border: none;
+                border-radius: 9px;
+                font-size: 12px;
+                padding: 0px;
+            }
+            QPushButton#AttachRemoveBtn:hover {
+                background: rgba(255, 59, 48, 22);
+                color: #FF3B30;
+            }
+            QLabel#AttachHint {
+                color: #6E6E73;
+                font-family: "Microsoft YaHei UI";
+                font-size: 11px;
+            }
+            QPushButton#AttachBtn {
+                background: #FFFFFF;
+                color: #3A3A3C;
+                border: 1px solid rgba(15, 23, 42, 24);
+                border-radius: 10px;
+                padding: 7px 11px;
+                font-family: "Microsoft YaHei UI";
+                font-size: 12px;
+            }
+            QPushButton#AttachBtn:hover {
+                background: #EAF3FF;
+                border-color: rgba(0, 122, 255, 85);
+                color: #0066D6;
+            }
+            QPushButton#AttachBtn:disabled {
+                color: #AEAEB2;
+                background: #F2F2F7;
             }
             QFrame#FooterBar {
                 background-color: #F8F8FA;
@@ -1356,9 +1506,13 @@ class ResultPopup(FloatingSurface):
             self._stop_stream()
             return
         text = self._input.text().strip()
-        if not text:
+        pending_images = list(self._pending_images)
+        if not text and not pending_images:
             return
         self._input.clear()
+        if pending_images:
+            self._pending_images.clear()
+            self._refresh_attach_bar()
         if not self._using_ai:
             # Follow-up question on a Google Translate / local OCR result escalates smoothly to AI
             self._using_ai = True
@@ -1373,7 +1527,8 @@ class ResultPopup(FloatingSurface):
             )
             self._messages.append(build_image_user_message(self._screenshot, seed_prompt))
             self._messages.append({"role": "assistant", "content": self._last_assistant_text})
-        self._send_prompt(text, display_user_text=text)
+        prompt_text = text or "请结合刚才的对话，查看这张新截图并直接讲明白。"
+        self._send_prompt(prompt_text, display_user_text=text, images=pending_images)
 
     def _retry_last(self) -> None:
         if self._is_streaming:
@@ -1397,19 +1552,31 @@ class ResultPopup(FloatingSurface):
         self._worker = None
         self._local_worker = None
 
-    def _send_prompt(self, prompt_text: str, display_user_text: str) -> None:
+    def _send_prompt(
+        self,
+        prompt_text: str,
+        display_user_text: str,
+        images: list[QImage] | None = None,
+    ) -> None:
         if self._is_streaming:
             self._stop_stream()
         if self._messages and self._messages[-1]["role"] == "user":
             # A cancelled or failed request with no answer leaves only the previous question.
             self._messages.pop()
+        extra_images = [im for im in (images or []) if not im.isNull()]
         if not self._messages:
-            self._messages.append(build_image_user_message(self._screenshot, prompt_text))
+            all_imgs = [self._screenshot, *extra_images]
+            self._messages.append(build_images_user_message(all_imgs, prompt_text))
+        elif extra_images:
+            self._messages.append(build_images_user_message(extra_images, prompt_text))
         else:
             self._messages.append({"role": "user", "content": prompt_text})
 
-        if display_user_text:
-            self._turns.append({"role": "user", "text": display_user_text, "reasoning": ""})
+        if display_user_text or extra_images:
+            turn: dict[str, Any] = {"role": "user", "text": display_user_text, "reasoning": ""}
+            if extra_images:
+                turn["image_thumbs"] = [u for u in (_image_thumb_data_url(im) for im in extra_images) if u]
+            self._turns.append(turn)
 
         self._start_worker()
 
@@ -1595,12 +1762,21 @@ class ResultPopup(FloatingSurface):
 
         for t in self._turns:
             if t["role"] == "user":
-                esc = html.escape(t["text"])
+                thumbs = t.get("image_thumbs") or []
+                thumb_html = ""
+                if thumbs:
+                    imgs_markup = " ".join(
+                        f"<img src='{u}' style='border-radius:6px; vertical-align:middle;' />"
+                        for u in thumbs
+                    )
+                    thumb_html = f"<div style='margin-bottom:{'5px' if t['text'] else '0'};'>{imgs_markup}</div>"
+                esc = html.escape(t["text"]) if t["text"] else ""
+                inner = thumb_html + esc if (thumb_html or esc) else "（附新截图）"
                 blocks.append(
                     f"<table class='ububble' width='100%' cellspacing='0' cellpadding='0' style='margin:4px 0 9px 0;'>"
                     f"<tr><td align='right' style='padding:0;'>"
                     f"<table class='ububble' cellspacing='0' cellpadding='0'><tr>"
-                    f"<td style='background:#EAF3FF; color:#0B4DB3; padding:6px 12px; font-size:12.5px;'>{esc}</td>"
+                    f"<td style='background:#EAF3FF; color:#0B4DB3; padding:6px 12px; font-size:12.5px;'>{inner}</td>"
                     f"</tr></table>"
                     f"</td></tr></table>"
                 )
@@ -1875,7 +2051,15 @@ class ResultPopup(FloatingSurface):
         self._user_resized = True
 
     def eventFilter(self, watched, event) -> bool:
-        if watched is self._browser and event.type() == QEvent.Type.KeyPress:
+        if watched is getattr(self, "_input", None) and event.type() == QEvent.Type.KeyPress:
+            if event.matches(QKeySequence.StandardKey.Paste):
+                clip = QApplication.clipboard()
+                if clip is not None:
+                    img = clip.image()
+                    if not img.isNull():
+                        self.attach_followup_image(img)
+                        return True
+        if watched is getattr(self, "_browser", None) and event.type() == QEvent.Type.KeyPress:
             if self._toggle_translation_with_key(event):
                 return True
         return super().eventFilter(watched, event)

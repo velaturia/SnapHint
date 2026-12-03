@@ -1339,6 +1339,7 @@ class CaptureOverlay(QWidget):
     ai_requested = Signal(QImage, str, QRect, str, bool)
     # (logical_global_rect, physical_rect, fmt "mp4"|"gif", with_audio, fps, draw_mouse)
     record_requested = Signal(QRect, QRect, str, bool, int, bool)
+    image_picked = Signal(QImage)
     copied_done = Signal()
     closed = Signal()
 
@@ -1356,11 +1357,13 @@ class CaptureOverlay(QWidget):
         parent: QWidget | None = None,
         *,
         take_prepared_toolbar: Callable[[], FloatingToolbar | None] | None = None,
+        pick_image_only: bool = False,
     ) -> None:
         super().__init__(parent)
         self._save_dir = save_dir
         self._take_prepared_toolbar = take_prepared_toolbar
-        self._prefetch_ocr = prefetch_ocr
+        self._pick_image_only = pick_image_only
+        self._prefetch_ocr = prefetch_ocr and not pick_image_only
         self._screen = screen
         self._session = session
         self._take_focus = take_focus
@@ -2171,6 +2174,14 @@ class CaptureOverlay(QWidget):
         self.ai_requested.emit(img, mode, global_rect, custom_prompt, has_focus)
         self._finish_close()
 
+    def _emit_picked_image(self) -> None:
+        img = self._render_cropped_image()
+        if img is None:
+            return
+        self._finish_hide()
+        self.image_picked.emit(img)
+        self._finish_close()
+
     def _emit_record(self, fmt: str, with_audio: bool, fps: int, draw_mouse: bool) -> None:
         if not self._selection_is_recordable():
             return
@@ -2268,7 +2279,12 @@ class CaptureOverlay(QWidget):
         elif self._state != "idle":
             return
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            if not self.has_selection():
+            if self._pick_image_only:
+                if not self.has_selection():
+                    self._select_hovered_area()
+                if self.has_selection():
+                    self._emit_picked_image()
+            elif not self.has_selection():
                 self._select_hovered_area()
             elif modifiers & Qt.KeyboardModifier.ShiftModifier:
                 self._open_inline_ask()
@@ -2515,16 +2531,23 @@ class CaptureOverlay(QWidget):
         if self._state == "pending_click":
             self._state = "idle"
             if self._pressed_hover_rect.width() >= 6 and self._pressed_hover_rect.height() >= 6:
-                self._accept_selection(self._pressed_hover_rect)
+                if self._pick_image_only:
+                    self._selection = QRect(self._pressed_hover_rect)
+                    self._emit_picked_image()
+                else:
+                    self._accept_selection(self._pressed_hover_rect)
             else:
                 self.update()
         elif self._state in ("selecting", "moving", "resizing"):
             new_selection = self._state == "selecting"
             self._state = "idle"
             if self._selection.width() >= 6 and self._selection.height() >= 6:
-                self._reposition_toolbar(animate=new_selection)
-                self._activate_keyboard()
-                self._repaint_rects(self._selection)
+                if self._pick_image_only:
+                    self._emit_picked_image()
+                else:
+                    self._reposition_toolbar(animate=new_selection)
+                    self._activate_keyboard()
+                    self._repaint_rects(self._selection)
             else:
                 old_sel = self._selection
                 self._selection = QRect()
@@ -2684,16 +2707,20 @@ class CaptureSession(QObject):
 
     ai_requested = Signal(QImage, str, QRect, str, bool)
     record_requested = Signal(QRect, QRect, str, bool, int, bool)
+    image_picked = Signal(QImage)
     copied_done = Signal()
     closed = Signal()
 
     def __init__(
         self, save_dir: str, prefetch_ocr: bool = False, parent: QObject | None = None,
-        *, take_prepared_toolbar: Callable[[], FloatingToolbar | None] | None = None,
+        *,
+        take_prepared_toolbar: Callable[[], FloatingToolbar | None] | None = None,
+        pick_image_only: bool = False,
     ) -> None:
         super().__init__(parent)
         self._save_dir = save_dir
-        self._prefetch_ocr = prefetch_ocr
+        self._prefetch_ocr = prefetch_ocr and not pick_image_only
+        self._pick_image_only = pick_image_only
         self._screens = QGuiApplication.screens()
         vrect = QRect()
         for s in self._screens:
@@ -2721,9 +2748,11 @@ class CaptureSession(QObject):
                 session=self,
                 take_focus=self._take_focus,
                 take_prepared_toolbar=take_prepared_toolbar,
+                pick_image_only=pick_image_only,
             )
             ov.ai_requested.connect(self.ai_requested)
             ov.record_requested.connect(self.record_requested)
+            ov.image_picked.connect(self.image_picked)
             ov.copied_done.connect(self.copied_done)
             self._overlays.append(ov)
 
