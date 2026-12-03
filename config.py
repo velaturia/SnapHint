@@ -109,11 +109,17 @@ _LEGACY_TRANSLATE_PROMPT = (
     "4) 若内容明显是报错弹窗或关键警告，译文末尾用 1 句简短中文点明原因或处理建议。"
 )
 
-DEFAULT_TRANSLATE_PROMPT = (
+_PREVIOUS_TRANSLATE_PROMPT = (
     "将图片中的外文直接、自然地翻译为中文。\n"
     "规则：1) 不要任何开场白、客套或重复原文；2) 保持清晰段落与界面层级；"
     "3) 代码/命令/参数名保留原文并用反引号包裹，数学公式用 Unicode 纯文本表达（如 x²、√、≤），不要输出 LaTeX；"
     "4) 若内容明显是报错弹窗或关键警告，译文末尾用 1 句简短中文点明原因或处理建议。"
+)
+
+DEFAULT_TRANSLATE_PROMPT = (
+    "将外文直接、自然地翻译为简体中文，保持原有顺序、段落和界面层级。"
+    "保留代码、命令、参数名和必要的专有名词。数学公式用 Unicode 纯文本表达。"
+    "只输出译文。"
 )
 
 DEFAULT_OCR_PROMPT = (
@@ -122,27 +128,36 @@ DEFAULT_OCR_PROMPT = (
     "2) 忠实保留原有换行、缩进、列表、表格、代码块（用 ``` 包裹）与公式（LaTeX）。"
 )
 
+DEFAULT_EXPLAIN_SYSTEM_PROMPT = (
+    "你是用户的私人桌面读图助手，说话像懂行的朋友，直接、干脆、敢下判断。\n"
+    "必须遵守：\n"
+    "1) 严禁律师腔和叠甲式免责声明：不要用「不代表」「不能说明」「不能证明」「不能等同」「不能仅凭截图认为」「需结合更多上下文综合判断」这类防御性套话刷屏。\n"
+    "2) 直接基于图里可见的信息给出最合理、最实用的结论和白话解释；确实缺关键信息时，最多用半句大白话点一下缺什么（如「图里没写版本号」），别展开成免责提醒。\n"
+    "3) 第一行用 1 句话直给核心结论（可加粗重点），后面最多 2–3 条短要点；不寒暄、不说教、不逐字复述图上显而易见的内容。\n"
+    "4) 数学公式用 Unicode 纯文本（如 x²、√、≤），不要输出 LaTeX。"
+)
+
 DEFAULT_ANNOTATE_PROMPT = (
     "用户在截图中用醒目标注（如红框、箭头或画笔）标出了看不懂或关注的位置，点击了「? 解惑」。\n"
-    "请结合整张截图上下文，主动判断用户最可能疑惑的点并直接讲明白：\n"
-    "1) 第一行直接用 1 句话给出最核心的结论/大白话解释（可加粗关键词）；\n"
+    "请结合整张截图上下文，直接判断用户最可能疑惑的点并讲明白：\n"
+    "1) 第一行用 1 句话直给最核心的结论或大白话解释（可加粗关键词），别叠甲、别写免责套话；\n"
     "2) 紧接着用最多 2–3 条简短要点补充关键背景、原因或可执行建议（报错给修法、开关给建议、代码/图表给结论）；\n"
-    "3) 公式用 Unicode 纯文本（如 x²、√、≤），不要输出 LaTeX；不要寒暄、不要复述图上显而易见的废话；\n"
+    "3) 公式用 Unicode 纯文本（如 x²、√、≤），不要输出 LaTeX；\n"
     "4) 在回答最末尾另起一行，严格按格式给出 2 个用户可能还想点一下的极短延伸问题（每个 4–10 字）：\n"
     "<<<SUGGEST: 延伸问题1 | 延伸问题2>>>"
 )
 
 DEFAULT_EXPLAIN_PROMPT = (
-    "用户在浏览屏幕时遇到疑惑的地方，顺手框选了这片区域并点击了「? 解惑」（没有打字）。\n"
-    "请先迅速判断这张图里最值得解释的核心内容，像懂行的朋友一样直接帮他讲明白：\n"
+    "用户在浏览屏幕时顺手框选了这片区域并点击了「? 解惑」（没有打字）。\n"
+    "请迅速抓住这张图里最值得讲的核心内容，直接帮用户讲明白，不要满屏免责声明或反复强调“不能说明/不能证明”：\n"
     "- 若是报错/日志/终端：直接说出了什么错、最可能原因、1–2 步怎么修；\n"
     "- 若是生词/术语/缩写/外文梗/概念：用大白话讲清它是什么、在这里指什么；\n"
     "- 若是软件界面/按钮/设置开关：说清点了/开了会怎样、一般建议怎么选；\n"
-    "- 若是代码/图表/公式：直接提炼核心意思与结论，别逐行念流水账；\n"
-    "- 若是物品/人物/作品/梗图：认出是什么并简明介绍背景。\n"
+    "- 若是代码/图表/观点/数据：直接提炼核心意思与结论，别逐行念流水账或律师式叠甲；\n"
+    "- 若是物品/动漫或游戏角色/公开作品/梗图：直接说出是什么及简明背景（若含普通真人照片则只解释界面或文字内容）。\n"
     "输出要求：\n"
     "1) 第一行用 1 句话直接说清核心结论（可加粗重点）；\n"
-    "2) 再补最多 2–3 条短要点，口语清晰，绝不寒暄、绝不写长篇大论；\n"
+    "2) 再补最多 2–3 条短要点，口语清晰，绝不寒暄、绝不说教、绝不堆免责套话；\n"
     "3) 数学公式用 Unicode 纯文本（如 x²、√、≤），不用 LaTeX；\n"
     "4) 在回答最末尾另起一行，严格按格式给出 2 个用户最可能想继续点一下的极短延伸问题（每个 4–10 字）：\n"
     "<<<SUGGEST: 延伸问题1 | 延伸问题2>>>"
@@ -157,9 +172,10 @@ class AppConfig:
     api_base_url: str = "https://api.deepseek.com/v1"
     api_key: str = ""  # kept in memory only; persisted encrypted via DPAPI
     model: str = "deepseek-flash"
+    followup_model: str = ""  # optional smarter model for follow-ups / suggestion chips; empty = reuse model
     thinking_effort: str = "off"  # initial `?` explain effort: "off" | "low" | "high"
     followup_thinking_effort: str = "low"  # follow-up / chip effort: "off" | "low" | "high"
-    followup_web_search: bool = True  # enable DeepSeek native web search on follow-ups
+    followup_web_search: bool = True  # enable native web search for supported providers on follow-ups
     translate_prompt: str = DEFAULT_TRANSLATE_PROMPT
     ocr_prompt: str = DEFAULT_OCR_PROMPT
     ocr_auto_copy: bool = True
@@ -177,12 +193,17 @@ class AppConfig:
         self.api_base_url = (self.api_base_url or "https://api.deepseek.com/v1").strip().rstrip("/")
         self.api_key = (self.api_key or "").strip()
         self.model = (self.model or "deepseek-flash").strip()
+        self.followup_model = (self.followup_model or "").strip()
         if self.thinking_effort not in ("off", "low", "high"):
             self.thinking_effort = "off"
         if self.followup_thinking_effort not in ("off", "low", "high"):
             self.followup_thinking_effort = "low"
         self.followup_web_search = bool(self.followup_web_search)
-        if not self.translate_prompt.strip() or self.translate_prompt.strip() == _LEGACY_TRANSLATE_PROMPT.strip():
+        tp = self.translate_prompt.strip()
+        if (
+            tp in ("", _LEGACY_TRANSLATE_PROMPT, _PREVIOUS_TRANSLATE_PROMPT)
+            or tp.startswith("将图片中的外文直接、自然地翻译为中文。")
+        ):
             self.translate_prompt = DEFAULT_TRANSLATE_PROMPT
         if not self.ocr_prompt.strip():
             self.ocr_prompt = DEFAULT_OCR_PROMPT

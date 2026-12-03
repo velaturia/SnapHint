@@ -24,7 +24,9 @@ The demo uses a staged desktop, a sample document, and example AI, OCR, and tran
 
 ## Get started
 
-Extract the Windows portable ZIP and run `轻简AI截图.exe`. SnapHint sits in the Windows system tray. Press **Alt + A** to start a capture. The v1.0.0 interface is in Simplified Chinese.
+Extract the Windows portable ZIP and run `轻简AI截图.exe`. SnapHint sits in the Windows system tray. Press **Alt + A** to start a capture. The interface is in Simplified Chinese.
+
+Capturing, annotating, and extracting text with Windows OCR run locally. Online translation and AI actions contact the selected service.
 
 **Ask AI** about an error, a setting, or a chart in the capture and ask follow-up questions. In Settings, enter an OpenAI-compatible endpoint, your API key, and a model that accepts images to enable the AI features.
 

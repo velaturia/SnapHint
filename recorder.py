@@ -95,6 +95,7 @@ from ui_motion import (
     AppleSegmentedControl,
     FloatingSurface,
     animate_window_pop_in,
+    animations_enabled,
     close_button_icon,
     set_panel_expanded,
     stop_window_motion,
@@ -1206,7 +1207,7 @@ class _TrimTimelineWidget(QWidget):
             self._thumb_fade_anim.stop()
             self._thumb_fade_anim.deleteLater()
             self._thumb_fade_anim = None
-        if self._thumbs:
+        if self._thumbs and animations_enabled():
             self._thumb_opacity = 0.0
             anim = QVariantAnimation(self)
             anim.setDuration(240)
@@ -1217,7 +1218,7 @@ class _TrimTimelineWidget(QWidget):
             self._thumb_fade_anim = anim
             anim.start()
         else:
-            self._thumb_opacity = 0.0
+            self._thumb_opacity = 1.0 if self._thumbs else 0.0
         self.update()
 
     def _on_thumb_fade(self, val) -> None:
@@ -2014,12 +2015,13 @@ class RecordPreviewWindow(FloatingSurface):
         self._ffmpeg = ffmpeg_exe or find_ffmpeg()
         self._pinned = True
         self._drag_offset: QPoint | None = None
-        self._playing = True
+        self._playing = animations_enabled()
         self._muted = False
         self._scrubbing = False
         self._closed_flag = False
         self._did_entrance = False
         self._pending_replace_source = False
+        self._resume_after_failed_edit = False
 
         # Lightweight editor state
         self._edit_mode = False
@@ -2127,6 +2129,8 @@ class RecordPreviewWindow(FloatingSurface):
             self._init_gif_player()
         else:
             self._init_mp4_player()
+        self._sync_play_button()
+        self._stage.set_paused(not self._playing)
 
     def _apply_window_flags(self) -> None:
         if self._pinned:
@@ -2946,6 +2950,7 @@ class RecordPreviewWindow(FloatingSurface):
 
         ext = "gif" if target_fmt == "gif" else "mp4"
         self._pending_replace_source = replace_source
+        self._resume_after_failed_edit = self._playing
         self._edit_seq += 1
         suffix = "_clip" if target_fmt == "gif" and not self._is_gif else "_edit"
         base_path = self._out_path if replace_source else self._orig_path
@@ -3005,10 +3010,8 @@ class RecordPreviewWindow(FloatingSurface):
             return
         self._set_edit_busy(False, err)
         if replace_source:
-            self._playing = True
+            self._playing = self._resume_after_failed_edit
             self._start_active_player()
-            self._sync_play_button()
-            self._stage.set_paused(False)
 
     def _revert_to_original(self) -> None:
         if self._edit_busy or not self._orig_path.exists():
@@ -3066,9 +3069,7 @@ class RecordPreviewWindow(FloatingSurface):
             self._toggle_edit_mode(False)
 
         self._fit_stage_to_screen()
-        self._playing = True
-        self._sync_play_button()
-        self._stage.set_paused(False)
+        self._playing = animations_enabled()
         self._start_active_player()
 
         if auto_copy and self._out_path.exists():
@@ -3090,7 +3091,10 @@ class RecordPreviewWindow(FloatingSurface):
             mv.deleteLater()
             self._gif_stream_preview = True
             self._slider.setRange(0, 1000)
-            self._start_mp4_stream(0.0)
+            if self._playing:
+                self._start_mp4_stream(0.0)
+            else:
+                self._queue_preview_seek(0.0, immediate=True)
             return
         if small_cache:
             mv.setCacheMode(QMovie.CacheMode.CacheAll)
@@ -3098,9 +3102,10 @@ class RecordPreviewWindow(FloatingSurface):
         self._movie = mv
         if total > 1:
             self._slider.setRange(0, total - 1)
-        mv.start()
-        self._playing = True
-        self._sync_play_button()
+        if self._playing:
+            mv.start()
+        else:
+            mv.jumpToFrame(0)
 
     def _on_gif_frame(self, frame_idx: int) -> None:
         if self._movie is None:
@@ -3129,7 +3134,12 @@ class RecordPreviewWindow(FloatingSurface):
     def _init_mp4_player(self) -> None:
         if self._has_audio and self._ffmpeg:
             self._extract_preview_audio()
-        self._start_mp4_stream(0.0)
+        if self._playing:
+            self._start_mp4_stream(0.0)
+        elif self._ffmpeg and self._out_path.exists():
+            self._queue_preview_seek(0.0, immediate=True)
+        else:
+            self._show_preview_error()
 
     def _extract_preview_audio(self) -> None:
         worker = _PreviewAudioWorker(self._ffmpeg, self._out_path)
@@ -3281,7 +3291,10 @@ class RecordPreviewWindow(FloatingSurface):
         self._sync_play_button()
         self._stage.set_paused(not self._playing)
         if self._movie is not None:
-            self._movie.setPaused(not self._playing)
+            if self._playing and self._movie.state() == QMovie.MovieState.NotRunning:
+                self._movie.start()
+            else:
+                self._movie.setPaused(not self._playing)
         else:
             if self._playing:
                 target = self._seek_target if self._seek_target is not None else self._cur_sec
@@ -3424,12 +3437,8 @@ class RecordPreviewWindow(FloatingSurface):
             self.close()
             return
         self._lbl_status.setText(f"移到回收站失败 · {error}")
-        self._playing = True
-        self._stage.set_paused(False)
-        self._sync_play_button()
+        self._playing = self._trash_was_playing
         self._start_active_player()
-        if not self._trash_was_playing:
-            self.toggle_play()
 
     def showEvent(self, event) -> None:  # type: ignore[override]
         super().showEvent(event)

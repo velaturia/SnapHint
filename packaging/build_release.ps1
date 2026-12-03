@@ -6,6 +6,8 @@
     [string]$FfmpegUrl = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-27-12-42/ffmpeg-N-129333-g7fdb4c2341-win64-gpl-shared.zip",
     [string]$FfmpegSha256 = "b0b227ae7345d8a9bb5ff3ba82d6527fbe0e30346cb86b2701de3f82b24fb8d7",
     [string]$FfmpegCommit = "7fdb4c2341",
+    [string]$OutputRoot,
+    [switch]$Offline,
     [switch]$SkipFfmpegDownload,
     [switch]$SkipZip
 )
@@ -23,8 +25,18 @@ $SpecFile = Join-Path $PSScriptRoot "SnapHint.spec"
 $VendorDir = Join-Path $PSScriptRoot "vendor"
 $FfmpegZip = Join-Path $VendorDir $FfmpegArchiveName
 $FfmpegStage = Join-Path $VendorDir ("ffmpeg-bin-" + $FfmpegCommit)
-$DistAppDir = Join-Path $ProjectDir "dist\轻简AI截图"
-$ReleaseDir = Join-Path $ProjectDir "release"
+if (-not $OutputRoot) { $OutputRoot = $ProjectDir }
+$OutputRoot = [System.IO.Path]::GetFullPath($OutputRoot)
+$DistRoot = Join-Path $OutputRoot "dist"
+$DistAppDir = Join-Path $DistRoot "轻简AI截图"
+$WorkRoot = Join-Path $OutputRoot "build"
+$ReleaseDir = Join-Path $OutputRoot "release"
+
+foreach ($localConfig in @("config.json", "config.corrupt.json")) {
+    if (Test-Path -LiteralPath (Join-Path $DistAppDir $localConfig)) {
+        throw "The existing build contains $localConfig. Use -OutputRoot to build into a separate folder."
+    }
+}
 
 function Assert-ExitCode([string]$Step) {
     if ($LASTEXITCODE -ne 0) {
@@ -51,7 +63,9 @@ if (-not (Test-Path $BuildPython)) {
     Assert-ExitCode "uv venv"
 }
 
-uv pip install --python $BuildPython -r (Join-Path $ProjectDir "requirements.txt") "pyinstaller==$PyInstallerVersion"
+$UvInstall = @("pip", "install", "--python", $BuildPython, "-r", (Join-Path $ProjectDir "requirements.txt"), "pyinstaller==$PyInstallerVersion")
+if ($Offline) { $UvInstall += "--offline" }
+& uv @UvInstall
 Assert-ExitCode "uv pip install"
 
 Write-Host "==> [2/5] Pre-generating comtypes UIAutomationClient wrapper" -ForegroundColor Cyan
@@ -60,7 +74,7 @@ Assert-ExitCode "comtypes UIAutomationClient generation"
 
 Write-Host "==> [3/5] Preparing pinned FFmpeg ($FfmpegArchiveName)" -ForegroundColor Cyan
 New-Item -ItemType Directory -Force -Path $VendorDir | Out-Null
-if (-not $SkipFfmpegDownload -and -not (Test-Path (Join-Path $FfmpegStage "ffmpeg.exe"))) {
+if (-not $Offline -and -not $SkipFfmpegDownload -and -not (Test-Path (Join-Path $FfmpegStage "ffmpeg.exe"))) {
     if (-not (Test-Path $FfmpegZip)) {
         Write-Host "    Downloading $FfmpegUrl ..."
         curl.exe -fL --retry 3 --retry-delay 2 $FfmpegUrl -o $FfmpegZip
@@ -109,10 +123,9 @@ if ($Devices -notmatch "gdigrab") { throw "Bundled FFmpeg is missing device: gdi
 Write-Host "    FFmpeg capabilities verified (ddagrab, gdigrab, libx264, nvenc, amf, qsv, palettegen, atempo)." -ForegroundColor Green
 
 Write-Host "==> [4/5] Running PyInstaller build" -ForegroundColor Cyan
-if (Test-Path $DistAppDir) { Remove-Item -Recurse -Force $DistAppDir }
 Push-Location $ProjectDir
 try {
-    & $BuildPython -m PyInstaller --noconfirm --clean $SpecFile
+    & $BuildPython -m PyInstaller --noconfirm --clean --distpath $DistRoot --workpath $WorkRoot $SpecFile
     Assert-ExitCode "PyInstaller"
 } finally {
     Pop-Location
@@ -155,15 +168,15 @@ SnapHint · 轻简AI截图（便携版使用说明）
 
 1. 直接双击「轻简AI截图.exe」启动，程序会安静驻留在右下角系统托盘。
    - 首次启动若 Windows SmartScreen 弹出安全提示，点击「更多信息」->「仍要运行」即可。
-   - 默认截图快捷键：Alt+A（若被微信/QQ占用会自动切换，右键托盘图标 ->「设置」可自由修改）。
+   - 默认截图快捷键：Alt+A。若组合键被占用，托盘会显示本次可用的备用键；下次启动会重新尝试首选键。
 
 2. 开箱即用的本地功能（无需配置 AI）：
    - 截图与标注（矩形 / 箭头 / 画笔 / 马赛克 / 文字 / 保存 / 复制）
    - 实况取字（点击「文」，基于 Windows 本地 OCR 原位框选复制）
-   - 原位翻译（点击「译」，支持谷歌免费翻译与 AI 翻译）
    - 区域录屏（MP4 含系统声 / 高清 GIF）与内置轻剪辑（已内置 FFmpeg，无需额外安装）
 
 3. 启用 AI 解惑 / AI 精译 / AI 精提：
+   - 普通截图、标注与本地取字在本机处理。点击谷歌翻译会发送本地识别的文字；启动 AI 功能会使用配置的识图接口。
    - 右键右下角托盘图标 ->「设置」-> 填入您的 API Base URL、API Key 与支持视觉的模型名，点击「测试连接」验证识图连通性即可。
    - API Key 会通过当前 Windows 账号 DPAPI 加密保存在同目录 config.json 中，不会明文落盘。
 

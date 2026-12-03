@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import re
 import time
+from dataclasses import replace
 from typing import Any
 
 import markdown
@@ -39,7 +40,7 @@ from PySide6.QtWidgets import (
 
 from ai_client import AIInPlaceTranslateWorker, AIStreamWorker, build_image_user_message
 from background_tasks import background_tasks
-from config import AppConfig, DEFAULT_ANNOTATE_PROMPT, DEFAULT_EXPLAIN_PROMPT
+from config import AppConfig, DEFAULT_ANNOTATE_PROMPT, DEFAULT_EXPLAIN_PROMPT, DEFAULT_EXPLAIN_SYSTEM_PROMPT
 from local_services import GoogleTranslateWorker, LocalOCRWorker
 from pin_overlay import PinnedShotWindow
 from ui_motion import (
@@ -193,11 +194,33 @@ def _close_open_fence(md_text: str) -> str:
     return md_text
 
 
-def _md_to_html_simple(md_text: str) -> str:
-    return markdown.markdown(
-        md_text,
-        extensions=["fenced_code", "tables", "nl2br"],
-    )
+def _with_inline_citations(
+    text: str, offsets: list[tuple[int, str]], sources: list[tuple[str, str]],
+) -> str:
+    """Place links at safe line boundaries and leave the copyable answer unchanged."""
+    numbers = {url: number for number, (_, url) in enumerate(sources, 1)}
+    by_line: dict[int, list[str]] = {}
+    for end, url in offsets:
+        if url not in numbers or not 0 < end <= len(text):
+            continue
+        start = text.rfind("\n", 0, end) + 1
+        stop = text.find("\n", end)
+        if stop == -1:
+            stop = len(text)
+        line = text[start:stop].strip()
+        if not line or "|" in line or _STREAM_FENCE.match(line) or _inside_fence(text[:start]):
+            continue
+        links = by_line.setdefault(stop, [])
+        if url not in links:
+            links.append(url)
+
+    for stop, links in sorted(by_line.items(), reverse=True):
+        anchors = " ".join(
+            f"<a href='{html.escape(url, quote=True)}' style='color:#0066D6;'>[{numbers[url]}]</a>"
+            for url in links
+        )
+        text = f"{text[:stop]} {anchors}{text[stop:]}"
+    return text
 
 
 def _md_to_html_with_copy_blocks(md_text: str, code_blocks: list[str]) -> str:
@@ -270,6 +293,7 @@ class ResultPopup(FloatingSurface):
             self._thinking_effort = "off"
         else:
             self._thinking_effort = cfg.thinking_effort
+        self._active_model = cfg.model
 
         self._pinned = True
         self._did_entrance = False
@@ -289,7 +313,6 @@ class ResultPopup(FloatingSurface):
         self._enable_web_search = False
         self._last_assistant_text = ""
         self._last_translation = ""
-        self._stream_translates = False
         self._worker: AIStreamWorker | None = None
         self._local_worker: LocalOCRWorker | GoogleTranslateWorker | AIInPlaceTranslateWorker | None = None
         self._stream_anchor: int | None = None
@@ -300,7 +323,6 @@ class ResultPopup(FloatingSurface):
         self._stream_plain_boundaries: _MarkdownBoundaries | None = None
         self._stream_reason_end: int | None = None
         self._stream_reason_offset = 0
-        self._last_overlay_render = 0.0
         self._overlay_sync = mode == "translate" and pin_window is not None
         self._overlay_preview_html = ""
         self._tail_waiting_for_selection = False
@@ -791,6 +813,7 @@ class ResultPopup(FloatingSurface):
         if self._is_streaming:
             return
         self._set_suggestions([])
+        self._active_model = self._cfg.followup_model or self._cfg.model
         self._thinking_effort = self._cfg.followup_thinking_effort
         self._enable_web_search = self._cfg.followup_web_search
         prompt = (
@@ -910,10 +933,8 @@ class ResultPopup(FloatingSurface):
         if self._mode == "translate":
             if not self._using_ai:
                 self._start_google_translate()
-            elif self._pin_window is not None and not self._pin_window.is_huge_capture:
-                self._start_ai_inplace_translate()
             else:
-                self._send_prompt(self._cfg.translate_prompt, display_user_text="", translation=True)
+                self._start_ai_inplace_translate()
         elif self._mode == "ocr":
             if not self._using_ai:
                 self._start_local_ocr()
@@ -1158,7 +1179,7 @@ class ResultPopup(FloatingSurface):
         self._btn_src_ocr.hide()
         self._set_send_btn_mode(True)
         self._status_lbl.setStyleSheet("")
-        self._status_lbl.setText("AI 原位精译中…")
+        self._status_lbl.setText("正在识别截图文字…")
         if self._pin_window is not None and self._pin_window.isVisible():
             self._pin_window.set_overlay_active(False)
             self._pin_window.set_loading(True, "翻译中…")
@@ -1235,6 +1256,7 @@ class ResultPopup(FloatingSurface):
         """One-click switch from Google Translate / local OCR to multimodal DeepSeek API."""
         self._stop_all_workers()
         self._using_ai = True
+        self._active_model = self._cfg.model
         self._local_source_ocr = ""
         self._show_source_ocr = False
         self._messages.clear()
@@ -1245,18 +1267,11 @@ class ResultPopup(FloatingSurface):
             self._pin_window.set_translated_blocks([])
         self._sync_engine_ui()
 
-        if self._mode == "translate":
-            if self._pin_window is not None and not self._pin_window.is_huge_capture:
-                self._start_ai_inplace_translate()
-            else:
-                self._send_prompt(self._cfg.translate_prompt, display_user_text="", translation=True)
-        elif self._mode == "ocr":
+        if self._mode == "ocr":
             if self._pin_window is not None:
                 self._pin_window.set_ocr_lines([], enable_select=False)
             self.reveal_card()
-            self._send_prompt(self._cfg.ocr_prompt, display_user_text="")
-        else:
-            self._dispatch_initial_prompt()
+        self._dispatch_initial_prompt()
 
     def _toggle_source_ocr(self) -> None:
         self._show_source_ocr = not self._show_source_ocr
@@ -1348,7 +1363,8 @@ class ResultPopup(FloatingSurface):
             # Follow-up question on a Google Translate / local OCR result escalates smoothly to AI
             self._using_ai = True
             self._sync_engine_ui()
-        # Follow-up questions use the dedicated follow-up thinking effort & web search setting
+        # Follow-up questions use the dedicated follow-up model, thinking effort & web search setting
+        self._active_model = self._cfg.followup_model or self._cfg.model
         self._set_effort(self._cfg.followup_thinking_effort)
         self._enable_web_search = self._cfg.followup_web_search
         if self._last_assistant_text and not self._messages:
@@ -1381,10 +1397,9 @@ class ResultPopup(FloatingSurface):
         self._worker = None
         self._local_worker = None
 
-    def _send_prompt(self, prompt_text: str, display_user_text: str, *, translation: bool = False) -> None:
+    def _send_prompt(self, prompt_text: str, display_user_text: str) -> None:
         if self._is_streaming:
             self._stop_stream()
-        self._stream_translates = translation
         if self._messages and self._messages[-1]["role"] == "user":
             # A cancelled or failed request with no answer leaves only the previous question.
             self._messages.pop()
@@ -1410,9 +1425,13 @@ class ResultPopup(FloatingSurface):
         self._status_lbl.setText("正在看图理解…" if self._mode in ("explain", "annotate", "ask") else "正在处理…")
         self._schedule_render()
 
+        run_cfg = replace(self._cfg, model=self._active_model or self._cfg.model)
+        worker_messages = list(self._messages)
+        if self._mode != "ocr" or len(self._messages) > 1:
+            worker_messages.insert(0, {"role": "system", "content": DEFAULT_EXPLAIN_SYSTEM_PROMPT})
         worker = AIStreamWorker(
-            self._cfg,
-            list(self._messages),
+            run_cfg,
+            worker_messages,
             self._thinking_effort,
             enable_web_search=self._enable_web_search,
             parent=self,
@@ -1432,6 +1451,7 @@ class ResultPopup(FloatingSurface):
         self._status_lbl.setText(msg)
 
     def _stop_stream(self) -> None:
+        retry_available = self._local_worker is not None or bool(self._messages and self._messages[-1]["role"] == "user")
         self._stop_all_workers()
         if self._is_streaming:
             self._is_streaming = False
@@ -1439,18 +1459,15 @@ class ResultPopup(FloatingSurface):
             if self._streaming_content:
                 clean_stop = self._answer_without_suggestions(self._streaming_content)
                 self._last_assistant_text = clean_stop
-                if self._stream_translates:
-                    self._last_translation = clean_stop
                 self._turns.append(
                     {
                         "role": "assistant",
                         "text": clean_stop,
                         "reasoning": self._streaming_reasoning,
-                        "translation": self._stream_translates,
                     }
                 )
             self._status_lbl.setText("已停止")
-            self._btn_retry.setVisible(bool(self._messages and self._messages[-1]["role"] == "user"))
+            self._btn_retry.setVisible(retry_available)
             if self._pin_window is not None:
                 self._pin_window.set_loading(False)
             self._streaming_content = ""
@@ -1497,11 +1514,13 @@ class ResultPopup(FloatingSurface):
         )
         text = cleaned.strip() or "(未返回内容)"
         self._last_assistant_text = text
-        if self._stream_translates:
-            self._last_translation = cleaned.strip()
+        leading_whitespace = len(final_content) - len(final_content.lstrip())
         self._turns.append({
             "role": "assistant", "text": text, "reasoning": final_reasoning,
-            "citations": list(citations or []), "translation": self._stream_translates,
+            "citations": list(citations or []),
+            "citation_offsets": [
+                (offset - leading_whitespace, url) for offset, url in getattr(worker, "inline_citations", [])
+            ],
         })
         cite_list = citations or []
         self._messages.append({"role": "assistant", "content": text, **getattr(worker, "assistant_metadata", {})})
@@ -1534,9 +1553,6 @@ class ResultPopup(FloatingSurface):
         text = f"**出错了**：{err}"
         if partial:
             self._last_assistant_text = partial
-            if self._stream_translates:
-                self._last_translation = partial
-                self._sync_overlay(_md_to_html_simple(partial))
             text = f"{partial}\n\n{text}"
         self._turns.append({"role": "assistant", "text": text, "reasoning": self._streaming_reasoning})
         self._streaming_content = ""
@@ -1605,28 +1621,30 @@ class ResultPopup(FloatingSurface):
                     if self._overlay_sync:
                         latest_trans_html = f"<p>{plain_html}</p>"
                 else:
-                    ans_html = _md_to_html_with_copy_blocks(t["text"], self._code_blocks)
-                    cite_html = ""
                     cites = t.get("citations") or []
+                    citation_offsets = t.get("citation_offsets") or []
+                    body = _with_inline_citations(t["text"], citation_offsets, cites) if citation_offsets else t["text"]
+                    ans_html = _md_to_html_with_copy_blocks(body, self._code_blocks)
+                    cite_html = ""
                     if cites:
                         links = " &nbsp;·&nbsp; ".join(
                             f"<a href='{html.escape(u, quote=True)}' style='color:#0066D6; text-decoration:none;'>"
                             f"{html.escape(title[:26] + ('…' if len(title) > 26 else ''))}</a>"
-                            for title, u in cites[:4]
+                            for title, u in (cites if citation_offsets else cites[:4])
                         )
                         cite_html = (
                             f"<div style='margin-top:6px; padding-top:5px; border-top:1px solid #EFEFF4; "
                             f"font-size:11px; color:#8E8E93;'>来源：{links}</div>"
                         )
                     blocks.append(f"<div class='ans'>{ans_html}{cite_html}</div>")
-                    if self._overlay_sync and t.get("translation"):
-                        latest_trans_html = _md_to_html_simple(t["text"])
 
         return blocks, latest_trans_html
 
     def _stream_placeholder(self) -> str:
-        if not self._using_ai:
-            tip = "正在本地识别与翻译…" if self._mode == "translate" else "正在本地识别文字…"
+        if self._local_worker is not None:
+            tip = "正在翻译截图文字…" if self._mode == "translate" else "正在识别截图文字…"
+        elif self._mode == "ocr" and len(self._messages) <= 1:
+            tip = "正在提取截图文字…"
         else:
             tip = "正在理清思路…" if self._streaming_reasoning else "正在看图理解…"
         return f"<div style='color:#8E8E93; font-size:12.5px;'>{tip}</div>"
@@ -1777,11 +1795,6 @@ class ResultPopup(FloatingSurface):
         finally:
             edit.endEditBlock()
         scroll.setValue(scroll.maximum() if following else min(previous, scroll.maximum()))
-        now = time.monotonic()
-        if (self._overlay_sync and self._stream_translates
-                and 0 < len(self._streaming_content) <= 4000 and now - self._last_overlay_render >= 0.25):
-            self._last_overlay_render = now
-            self._sync_overlay(_md_to_html_simple(_close_open_fence(self._answer_without_suggestions(self._streaming_content))))
 
     def _flush_render(
         self,
@@ -1805,7 +1818,6 @@ class ResultPopup(FloatingSurface):
         self._stream_plain_boundaries = None
         self._stream_reason_end = None
         self._stream_reason_offset = 0
-        self._last_overlay_render = 0.0
         self._stream_anchor = self._begin_stream_region() if self._is_streaming else None
         self._sync_overlay(latest)
         if self._is_streaming:

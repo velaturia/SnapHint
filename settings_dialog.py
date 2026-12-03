@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from PySide6.QtCore import QEvent, QPointF, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QKeyEvent, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -117,15 +119,17 @@ class _TestWorker(QThread):
 class SettingsDialog(QDialog):
     save_requested = Signal(AppConfig)
 
-    def __init__(self, cfg: AppConfig, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, cfg: AppConfig, parent: QWidget | None = None, *, active_shortcut: str | None = None
+    ) -> None:
         super().__init__(parent)
         self._orig_cfg = cfg
         self._test_worker: _TestWorker | None = None
         self._did_entrance = False
         self.setWindowTitle("轻简AI截图 · 设置")
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(360)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
-        self._build_ui()
+        self._build_ui(active_shortcut)
 
     def _add_settings_tab(self, title: str) -> QFormLayout:
         page = QWidget()
@@ -140,6 +144,7 @@ class SettingsDialog(QDialog):
         form.setHorizontalSpacing(18)
         form.setVerticalSpacing(14)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         contents.addWidget(card)
         contents.addStretch(1)
@@ -148,13 +153,12 @@ class SettingsDialog(QDialog):
         scroll.setObjectName("SettingsPage")
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(page)
         self._settings_pages.addWidget(scroll)
         self._tabs.addTab(title)
         return form
 
-    def _build_ui(self) -> None:
+    def _build_ui(self, active_shortcut: str | None) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(23, 18, 23, 16)
         root.setSpacing(12)
@@ -177,7 +181,20 @@ class SettingsDialog(QDialog):
 
         self._hotkey_btn = HotkeyRecorderButton(self._orig_cfg.hotkey)
         self._hotkey_btn.setObjectName("HotkeyBtn")
+        self._hotkey_btn.setAccessibleName("录制截图快捷键")
+        self._hotkey_btn.setAccessibleDescription(self._orig_cfg.hotkey)
+        self._hotkey_btn.hotkey_changed.connect(self._hotkey_btn.setAccessibleDescription)
         form1.addRow("截图快捷键", self._hotkey_btn)
+        if active_shortcut is not None and active_shortcut != self._orig_cfg.hotkey:
+            if active_shortcut:
+                message = f"本次使用 {active_shortcut}。下次启动会重新尝试上方的首选快捷键。"
+            else:
+                message = "当前没有可用快捷键。可从托盘截图，或录制一个新的组合键。"
+            shortcut_status = QLabel(message)
+            shortcut_status.setObjectName("ShortcutStatus")
+            shortcut_status.setWordWrap(True)
+            self._hotkey_btn.setAccessibleDescription(f"{self._orig_cfg.hotkey}。{message}")
+            form1.addRow(shortcut_status)
 
         self._trans_engine_combo = _LightComboBox()
         self._trans_engine_combo.addItem("谷歌翻译", "google")
@@ -203,6 +220,7 @@ class SettingsDialog(QDialog):
         dir_row = QHBoxLayout()
         dir_row.setSpacing(6)
         self._dir_edit = QLineEdit(self._orig_cfg.save_dir)
+        self._dir_edit.setAccessibleName("保存目录")
         dir_row.addWidget(self._dir_edit, 1)
         btn_dir = QPushButton("选择…")
         btn_dir.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -219,19 +237,22 @@ class SettingsDialog(QDialog):
         key_row = QHBoxLayout()
         key_row.setSpacing(6)
         self._key_edit = QLineEdit(self._orig_cfg.api_key)
+        self._key_edit.setAccessibleName("API Key")
         self._key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self._key_edit.setPlaceholderText("sk-...")
         key_row.addWidget(self._key_edit, 1)
         btn_eye = QPushButton("显示")
+        btn_eye.setAccessibleName("显示 API Key")
         btn_eye.setCheckable(True)
         btn_eye.setFixedWidth(52)
         btn_eye.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_eye.toggled.connect(
-            lambda on: (
-                self._key_edit.setEchoMode(QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password),
-                btn_eye.setText("隐藏" if on else "显示"),
-            )
-        )
+        def show_key(visible: bool) -> None:
+            self._key_edit.setEchoMode(QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password)
+            action = "隐藏" if visible else "显示"
+            btn_eye.setText(action)
+            btn_eye.setAccessibleName(f"{action} API Key")
+
+        btn_eye.toggled.connect(show_key)
         key_row.addWidget(btn_eye)
         form2.addRow("API Key", key_row)
 
@@ -239,49 +260,57 @@ class SettingsDialog(QDialog):
         self._model_edit.setPlaceholderText("deepseek-flash")
         form2.addRow("模型 ID", self._model_edit)
 
-        effort_row = QHBoxLayout()
-        effort_row.setSpacing(8)
+        test_row = QHBoxLayout()
+        test_row.addStretch()
+        self._btn_test = QPushButton("测试连接")
+        self._btn_test.setToolTip("发送内置测试图，验证接口能否识图")
+        self._btn_test.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_test.clicked.connect(self._run_test)
+        test_row.addWidget(self._btn_test)
+        form2.addRow(test_row)
+
+        self._test_status = QLabel("")
+        self._test_status.setTextFormat(Qt.TextFormat.PlainText)
+        self._test_status.setWordWrap(True)
+        self._test_status.setStyleSheet("color: #6E6E73; font-size: 11px;")
+        self._test_status.hide()
+        form2.addRow(self._test_status)
+
         self._effort_combo = _LightComboBox()
+        self._effort_combo.setAccessibleName("首次解惑思考强度")
         self._effort_combo.addItem("关闭（推荐，极速秒答）", "off")
         self._effort_combo.addItem("低强度思考", "low")
         self._effort_combo.addItem("高强度思考", "high")
         idx = self._effort_combo.findData(self._orig_cfg.thinking_effort)
         self._effort_combo.setCurrentIndex(max(0, idx))
         self._effort_combo.setToolTip("翻译与提取文字固定关闭思考以保极速；此处控制首次点「?」解惑的思考强度")
-        effort_row.addWidget(self._effort_combo, 1)
+        form2.addRow("首次解惑", self._effort_combo)
 
-        self._btn_test = QPushButton("测试连通")
-        self._btn_test.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._btn_test.clicked.connect(self._run_test)
-        effort_row.addWidget(self._btn_test)
-        form2.addRow("首次「?」解惑", effort_row)
+        self._followup_model_edit = QLineEdit(self._orig_cfg.followup_model)
+        self._followup_model_edit.setPlaceholderText("留空沿用主模型（如 gpt-6.1-terra）")
+        self._followup_model_edit.setToolTip("在卡片中点击延伸胶囊或继续追问时使用的模型；留空则沿用上方模型 ID")
+        form2.addRow("追问模型", self._followup_model_edit)
 
-        followup_row = QHBoxLayout()
-        followup_row.setSpacing(12)
         self._followup_effort_combo = _LightComboBox()
+        self._followup_effort_combo.setAccessibleName("追问思考强度")
         self._followup_effort_combo.addItem("低强度思考（推荐）", "low")
         self._followup_effort_combo.addItem("高强度思考", "high")
         self._followup_effort_combo.addItem("关闭（极速）", "off")
         f_idx = self._followup_effort_combo.findData(self._orig_cfg.followup_thinking_effort)
         self._followup_effort_combo.setCurrentIndex(max(0, f_idx))
         self._followup_effort_combo.setToolTip("在卡片中点击延伸胶囊或继续追问时生效")
-        followup_row.addWidget(self._followup_effort_combo, 1)
+        form2.addRow("追问思考", self._followup_effort_combo)
 
         self._followup_search_chk = AppleToggleSwitch("追问联网", self._orig_cfg.followup_web_search)
-        self._followup_search_chk.setToolTip("追问时启用 DeepSeek 原生联网搜索（需要实时信息时自动查网页）")
-        followup_row.addWidget(self._followup_search_chk)
-        form2.addRow("追问思考", followup_row)
-
-        self._test_status = QLabel("")
-        self._test_status.setStyleSheet("color: #6E6E73; font-size: 11px;")
-        self._test_status.hide()
-        form2.addRow("", self._test_status)
+        self._followup_search_chk.setToolTip("支持联网的 OpenAI 或 DeepSeek 官方模型可在追问需要实时信息时自动查网页。")
+        form2.addRow(self._followup_search_chk)
 
         form3 = self._add_settings_tab("翻译与系统")
 
         prompt_wrap = QVBoxLayout()
         prompt_wrap.setSpacing(5)
         self._prompt_edit = QTextEdit(self._orig_cfg.translate_prompt)
+        self._prompt_edit.setAccessibleName("翻译提示词")
         self._prompt_edit.setFixedHeight(132)
         prompt_wrap.addWidget(self._prompt_edit)
         btn_reset_prompt = QPushButton("恢复默认翻译提示词")
@@ -292,16 +321,16 @@ class SettingsDialog(QDialog):
         form3.addRow("翻译提示词", prompt_wrap)
 
         self._ocr_autocopy_chk = AppleToggleSwitch(
-            "提取文字 (OCR) 完成后自动复制到剪贴板",
+            "取字后自动复制到剪贴板",
             self._orig_cfg.ocr_auto_copy,
         )
-        form3.addRow("", self._ocr_autocopy_chk)
+        form3.addRow(self._ocr_autocopy_chk)
 
         self._autostart_chk = AppleToggleSwitch(
-            "开机自动启动（后台托盘常驻）",
+            "开机启动并驻留托盘",
             self._orig_cfg.auto_start,
         )
-        form3.addRow("", self._autostart_chk)
+        form3.addRow(self._autostart_chk)
 
         self._save_error = QLabel()
         self._save_error.setTextFormat(Qt.TextFormat.PlainText)
@@ -314,10 +343,10 @@ class SettingsDialog(QDialog):
         btns = QHBoxLayout()
         btns.setContentsMargins(0, 4, 0, 0)
         btns.setSpacing(8)
-        btn_about = QPushButton("SnapHint · by velaturia")
+        btn_about = QPushButton("项目主页")
         btn_about.setObjectName("AboutLinkBtn")
+        btn_about.setAccessibleName("打开 SnapHint 项目主页")
         btn_about.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_about.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         btn_about.setToolTip("打开 GitHub 项目主页：https://github.com/velaturia/SnapHint")
         btn_about.clicked.connect(
             lambda: QDesktopServices.openUrl(QUrl("https://github.com/velaturia/SnapHint"))
@@ -376,6 +405,7 @@ class SettingsDialog(QDialog):
                 border-radius: 16px;
             }
             QLabel { color: #3A3A3C; }
+            QLabel#ShortcutStatus { color: #566274; font-size: 12px; }
             QLineEdit, QTextEdit, QComboBox {
                 background: #F9F9FB;
                 border: 1px solid rgba(15, 23, 42, 22);
@@ -406,7 +436,7 @@ class SettingsDialog(QDialog):
                 border: 1px solid rgba(15, 23, 42, 24);
                 border-radius: 8px;
                 padding: 3px;
-                selection-background-color: #007AFF;
+                selection-background-color: #175EB8;
                 selection-color: #FFFFFF;
                 outline: 0;
             }
@@ -419,12 +449,14 @@ class SettingsDialog(QDialog):
             }
             QPushButton:hover { background: #F2F2F7; border-color: rgba(15, 23, 42, 36); }
             QPushButton:pressed { background: #E5E5EA; }
+            QPushButton:focus { border-color: #195BB3; }
             QPushButton#SubtleLinkBtn {
                 background: transparent;
-                border: none;
-                color: #007AFF;
+                border: 1px solid transparent;
+                color: #175EB8;
                 padding: 2px 6px;
                 font-size: 11.5px;
+                border-radius: 6px;
             }
             QPushButton#SubtleLinkBtn:hover {
                 background: rgba(0, 122, 255, 16);
@@ -432,10 +464,11 @@ class SettingsDialog(QDialog):
             }
             QPushButton#AboutLinkBtn {
                 background: transparent;
-                border: none;
-                color: #868E96;
+                border: 1px solid transparent;
+                color: #566274;
                 padding: 4px 6px;
                 font-size: 11.5px;
+                border-radius: 6px;
             }
             QPushButton#AboutLinkBtn:hover {
                 color: #0066D6;
@@ -454,17 +487,19 @@ class SettingsDialog(QDialog):
                 background: rgba(0, 122, 255, 24);
             }
             QPushButton#PrimaryBtn {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #2277EC, stop:1 #1268E8);
-                border: none;
+                background: #175EB8;
+                border: 1px solid #175EB8;
                 color: #FFFFFF;
                 font-weight: 600;
                 padding: 8px 22px;
                 border-radius: 9px;
             }
             QPushButton#PrimaryBtn:hover {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0B78F0, stop:1 #0066D6);
+                background: #1657A8;
             }
-            QPushButton#PrimaryBtn:pressed { background: #005BBF; }
+            QPushButton#PrimaryBtn:pressed { background: #134C91; }
+            QPushButton#AboutLinkBtn:focus, QPushButton#SubtleLinkBtn:focus,
+            QPushButton#HotkeyBtn:focus, QPushButton#PrimaryBtn:focus { border-color: #102849; }
             """
         )
         screen = QGuiApplication.screenAt(self.cursor().pos()) or QGuiApplication.primaryScreen()
@@ -485,22 +520,22 @@ class SettingsDialog(QDialog):
             self._dir_edit.setText(chosen)
 
     def _collect_config(self) -> AppConfig:
-        return AppConfig(
+        return replace(
+            self._orig_cfg,
             hotkey=self._hotkey_btn.shortcut,
             translate_engine=self._trans_engine_combo.currentData(),
             ocr_engine=self._ocr_engine_combo.currentData(),
             api_base_url=self._url_edit.text(),
             api_key=self._key_edit.text(),
             model=self._model_edit.text(),
+            followup_model=self._followup_model_edit.text(),
             thinking_effort=self._effort_combo.currentData(),
             followup_thinking_effort=self._followup_effort_combo.currentData(),
             followup_web_search=self._followup_search_chk.isChecked(),
             translate_prompt=self._prompt_edit.toPlainText(),
-            ocr_prompt=self._orig_cfg.ocr_prompt,
             ocr_auto_copy=self._ocr_autocopy_chk.isChecked(),
             save_dir=self._dir_edit.text(),
             auto_start=self._autostart_chk.isChecked(),
-            max_tokens=self._orig_cfg.max_tokens,
             record_capture_mode=self._record_capture_combo.currentData(),
         ).normalized()
 
@@ -525,7 +560,7 @@ class SettingsDialog(QDialog):
             return
         self._test_worker = None
         self._btn_test.setEnabled(True)
-        color = "#059669" if ok else "#DC2626"
+        color = "#137347" if ok else "#B42318"
         self._test_status.setStyleSheet(f"color: {color}; font-size: 11px;")
         self._test_status.setText(msg)
         self._test_status.show()

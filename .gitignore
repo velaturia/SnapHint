@@ -18,6 +18,7 @@ __pycache__/
 config.json
 config.corrupt.json
 *.log
+.backups/
 
 # OS & editor files
 .DS_Store

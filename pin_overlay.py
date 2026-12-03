@@ -10,6 +10,7 @@ from ui_motion import (
     APPLE_MENU_QSS,
     animate_window_fade_out,
     animate_window_pop_in,
+    animations_enabled,
     close_button_icon,
     stop_window_motion,
 )
@@ -635,7 +636,7 @@ class PinnedShotWindow(QWidget):
         self._loading = active
         if status_text:
             self._loading_text = status_text
-        if active and self.isVisible():
+        if active and self.isVisible() and animations_enabled():
             if not self._scan_timer.isActive():
                 self._scan_phase = 0.0
                 self._scan_timer.start()
@@ -1118,7 +1119,7 @@ class PinnedShotWindow(QWidget):
     def _animate_overlay_alpha(self, target: float) -> None:
         anim = self._overlay_fade_anim
         anim.stop()
-        if not self.isVisible() or not self._spatial_blocks:
+        if not self.isVisible() or not self._spatial_blocks or not animations_enabled():
             self._on_overlay_alpha_tick(target)
             return
         anim.setStartValue(self._overlay_alpha)
@@ -1184,15 +1185,16 @@ class PinnedShotWindow(QWidget):
         if self._loading:
             # Apple Intelligence inspired soft cool veil + luminous blue-cyan scan sweep
             p.fillRect(cr, QColor(240, 246, 255, 28))
-            y_head, beam_h = self._scan_beam(cr)
-            grad = QLinearGradient(0.0, y_head - beam_h, 0.0, y_head)
-            grad.setColorAt(0.0, QColor(90, 200, 250, 0))
-            grad.setColorAt(0.65, QColor(0, 122, 255, 42))
-            grad.setColorAt(0.95, QColor(0, 122, 255, 130))
-            grad.setColorAt(1.0, QColor(90, 200, 250, 195))
-            p.fillRect(QRectF(float(cr.left()), y_head - beam_h, float(cr.width()), beam_h), grad)
-            p.setPen(QPen(QColor(0, 122, 255, 215), 1.8))
-            p.drawLine(QPoint(cr.left(), int(y_head)), QPoint(cr.right(), int(y_head)))
+            if self._scan_timer.isActive():
+                y_head, beam_h = self._scan_beam(cr)
+                grad = QLinearGradient(0.0, y_head - beam_h, 0.0, y_head)
+                grad.setColorAt(0.0, QColor(90, 200, 250, 0))
+                grad.setColorAt(0.65, QColor(0, 122, 255, 42))
+                grad.setColorAt(0.95, QColor(0, 122, 255, 130))
+                grad.setColorAt(1.0, QColor(90, 200, 250, 195))
+                p.fillRect(QRectF(float(cr.left()), y_head - beam_h, float(cr.width()), beam_h), grad)
+                p.setPen(QPen(QColor(0, 122, 255, 215), 1.8))
+                p.drawLine(QPoint(cr.left(), int(y_head)), QPoint(cr.right(), int(y_head)))
 
             # Compact light frosted status pill near bottom center
             pill_txt = f"{self._loading_text}  (Esc)"
@@ -1334,7 +1336,7 @@ class PinnedShotWindow(QWidget):
     def showEvent(self, event) -> None:  # type: ignore[override]
         self.visibility_changed.emit(True)
         super().showEvent(event)
-        if self._loading and not self._scan_timer.isActive():
+        if self._loading and not self._scan_timer.isActive() and animations_enabled():
             self._scan_timer.start()
         if not self._did_entrance:
             self._did_entrance = True

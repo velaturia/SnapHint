@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import logging
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtCore import QDir, QLockFile, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from ai_client import prewarm_connection
 from app_paths import assets_dir
 from background_tasks import background_tasks
 from http_runtime import close_http_clients
@@ -28,9 +29,24 @@ from result_popup import ResultPopup
 from settings_dialog import SettingsDialog
 from ui_motion import APPLE_MENU_QSS
 
-INSTANCE_KEY = "MinimalAIScreenshot_SingleInstance_v1"
+_LEGACY_INSTANCE_KEY = "MinimalAIScreenshot_SingleInstance_v1"
+_CAPTURE_COMMAND = b"capture"
 APP_USER_MODEL_ID = "MinimalAIScreenshot.DesktopApp"
 ASSETS_DIR = assets_dir()
+
+
+def _instance_key() -> str:
+    # A named pipe spans Windows sessions. Scope it to the signed-in desktop
+    # so a tray instance on another desktop cannot block this one.
+    session = ctypes.c_uint32()
+    kernel = ctypes.windll.kernel32
+    kernel.ProcessIdToSessionId(kernel.GetCurrentProcessId(), ctypes.byref(session))
+    profile = str(Path.home()).casefold().encode("utf-8")
+    profile_id = hashlib.blake2s(profile, digest_size=8).hexdigest()
+    return f"SnapHint.v2.{profile_id}.{session.value}"
+
+
+INSTANCE_KEY = _instance_key()
 
 
 def _enable_dpi_awareness() -> None:
@@ -193,9 +209,9 @@ class SnapAIApp:
         self._refresh_tray_labels()
 
     def _refresh_tray_labels(self) -> None:
-        hk = self._hotkey_mgr.current_shortcut or self._cfg.hotkey
-        self._act_capture.setText(f"立即截图 ({hk})")
-        self._tray.setToolTip(f"轻简AI截图 ({hk})")
+        active = self._hotkey_mgr.current_shortcut
+        self._act_capture.setText(f"立即截图 ({active})" if active else "立即截图")
+        self._tray.setToolTip(f"轻简AI截图 ({active})" if active else "轻简AI截图 · 快捷键不可用")
 
     def _register_initial_hotkey(self) -> None:
         preferred = self._cfg.hotkey
@@ -207,26 +223,16 @@ class SnapAIApp:
         # Never fall back to a bare function key: a global F1 would steal every app's Help key.
         for fallback in ("Ctrl+Alt+A", "Ctrl+Shift+A", "Alt+Q"):
             if fallback != preferred and self._hotkey_mgr.register(fallback):
-                fallback_cfg = replace(self._cfg, hotkey=fallback)
-                try:
-                    save_config(fallback_cfg)
-                except OSError:
-                    self._refresh_tray_labels()
-                    self._tray.showMessage(
-                        "快捷键临时切换", f"本次使用 {fallback}，配置文件写入失败。",
-                        QSystemTrayIcon.MessageIcon.Warning, 4000,
-                    )
-                    return
-                self._cfg = fallback_cfg
                 self._refresh_tray_labels()
                 self._tray.showMessage(
                     "轻简AI截图",
-                    f"快捷键 {preferred} 已被其他软件占用，已自动切换为 {fallback}（可在设置中修改）。",
+                    f"无法使用 {preferred}，本次可按 {fallback} 截图。下次启动会重新尝试首选快捷键。",
                     QSystemTrayIcon.MessageIcon.Information,
                     4000,
                 )
                 return
 
+        self._refresh_tray_labels()
         self._tray.showMessage(
             "轻简AI截图",
             f"快捷键 {preferred} 注册失败，请在托盘右键「设置」中换一个快捷键。",
@@ -240,7 +246,7 @@ class SnapAIApp:
 
     def _on_toggle_autostart(self, checked: bool) -> None:
         try:
-            self._save_new_config(replace(self._cfg, auto_start=checked), apply_hotkey=False)
+            self._save_new_config(replace(self._cfg, auto_start=checked))
         except (ValueError, RuntimeError) as exc:
             self._sync_autostart_action()
             self._tray.showMessage("设置保存失败", str(exc), QSystemTrayIcon.MessageIcon.Warning, 4000)
@@ -262,7 +268,6 @@ class SnapAIApp:
         overlay.closed.connect(self._on_overlay_closed)
         self._overlay = overlay
         overlay.start()
-        QTimer.singleShot(160, overlay, lambda: prewarm_connection(self._cfg) if self._overlay is overlay else None)
 
     def _on_overlay_closed(self) -> None:
         self._overlay = None
@@ -380,7 +385,7 @@ class SnapAIApp:
             self._settings_dlg.raise_()
             self._settings_dlg.activateWindow()
             return
-        dlg = SettingsDialog(self._cfg)
+        dlg = SettingsDialog(self._cfg, active_shortcut=self._hotkey_mgr.current_shortcut)
         dlg.save_requested.connect(self._apply_new_config)
         dlg.finished.connect(self._on_settings_closed)
         self._settings_dlg = dlg
@@ -398,10 +403,11 @@ class SnapAIApp:
         finally:
             self._act_autostart.blockSignals(blocked)
 
-    def _save_new_config(self, new_cfg: AppConfig, *, apply_hotkey: bool = True) -> None:
+    def _save_new_config(self, new_cfg: AppConfig) -> None:
         previous = self._cfg
         change_autostart = previous.auto_start != new_cfg.auto_start
-        hotkey_change = self._hotkey_mgr.stage_change(new_cfg.hotkey) if apply_hotkey else nullcontext()
+        change_hotkey = new_cfg.hotkey != previous.hotkey
+        hotkey_change = self._hotkey_mgr.stage_change(new_cfg.hotkey) if change_hotkey else nullcontext()
         with hotkey_change:
             if change_autostart and not set_autostart(new_cfg.auto_start):
                 raise RuntimeError("Windows 拒绝修改开机自启，请检查权限后重试。")
@@ -460,6 +466,36 @@ class SnapAIApp:
         self._app.quit()
 
 
+def _wake_running_instance(key: str) -> bool:
+    probe = QLocalSocket()
+    probe.connectToServer(key)
+    if not probe.waitForConnected(200):
+        return False
+    probe.write(_CAPTURE_COMMAND)
+    probe.flush()
+    if probe.bytesToWrite():
+        probe.waitForBytesWritten(200)
+    probe.disconnectFromServer()
+    return True
+
+
+def _serve_capture_trigger(server: QLocalServer, start_capture: Callable[[], None]) -> None:
+    def read_command(connection: QLocalSocket) -> None:
+        if connection.bytesAvailable() < len(_CAPTURE_COMMAND):
+            return
+        command = bytes(connection.read(len(_CAPTURE_COMMAND)))
+        connection.disconnectFromServer()
+        if command == _CAPTURE_COMMAND:
+            start_capture()
+
+    while server.hasPendingConnections():
+        connection = server.nextPendingConnection()
+        if connection is not None:
+            connection.readyRead.connect(lambda conn=connection: read_command(conn))
+            connection.disconnected.connect(connection.deleteLater)
+            read_command(connection)
+
+
 def main() -> int:
     _enable_dpi_awareness()
     app = QApplication(sys.argv)
@@ -468,31 +504,34 @@ def main() -> int:
     app_icon = _load_app_icon()
     app.setWindowIcon(app_icon)
 
-    # Single-instance guard
-    probe = QLocalSocket()
-    probe.connectToServer(INSTANCE_KEY)
-    if probe.waitForConnected(200):
-        probe.write(b"capture")
-        probe.flush()
-        probe.waitForBytesWritten(200)
-        probe.disconnectFromServer()
+    # Keep second-launch wake-up compatible with existing running builds.
+    if _wake_running_instance(INSTANCE_KEY) or _wake_running_instance(_LEGACY_INSTANCE_KEY):
         return 0
 
-    QLocalServer.removeServer(INSTANCE_KEY)
-    setup_diagnostics()
+    # On Windows two QLocalServers can both listen on the same pipe name.
+    lock = QLockFile(QDir(QDir.tempPath()).filePath(f"{INSTANCE_KEY}.lock"))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(1200):
+        if _wake_running_instance(INSTANCE_KEY):
+            return 0
+        logging.error("Could not acquire the SnapHint instance lock: %s", lock.error())
+        return 1
+
     server = QLocalServer()
-    server.listen(INSTANCE_KEY)
+    try:
+        setup_diagnostics()
+        server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+        if not server.listen(INSTANCE_KEY):
+            logging.error("Could not listen for new SnapHint launches: %s", server.errorString())
+            return 1
 
-    controller = SnapAIApp(app, app_icon)
-
-    def _on_new_connection() -> None:
-        conn = server.nextPendingConnection()
-        if conn:
-            conn.readyRead.connect(lambda: controller.start_capture())
-            conn.disconnected.connect(conn.deleteLater)
-
-    server.newConnection.connect(_on_new_connection)
-    return app.exec()
+        controller = SnapAIApp(app, app_icon)
+        server.newConnection.connect(lambda: _serve_capture_trigger(server, controller.start_capture))
+        _serve_capture_trigger(server, controller.start_capture)
+        return app.exec()
+    finally:
+        server.close()
+        lock.unlock()
 
 
 if __name__ == "__main__":

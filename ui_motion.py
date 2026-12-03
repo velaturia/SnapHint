@@ -54,7 +54,7 @@ QMenu::item {
     margin: 1px 0px;
 }
 QMenu::item:selected {
-    background-color: #007AFF;
+    background-color: #175EB8;
     color: #FFFFFF;
 }
 QMenu::separator {
@@ -126,6 +126,16 @@ def apply_win11_light_chrome(widget: QWidget, caption_hex: str = "#F5F5F7") -> N
 
 # ── Window Entrance / Exit Micro-Animations ──────────────────────────────────
 
+def animations_enabled() -> bool:
+    # Windows Settings → Accessibility → Visual effects → Animation effects.
+    enabled = ctypes.c_int(1)
+    try:
+        ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0)
+    except (AttributeError, OSError):
+        pass
+    return bool(enabled.value)
+
+
 def stop_window_motion(widget: QWidget) -> None:
     """Stop any running pop-in / fade-out animation attached to widget."""
     anim = getattr(widget, "_apple_win_anim", None)
@@ -155,6 +165,10 @@ def animate_window_pop_in(
     """
     stop_window_motion(widget)
     final_pos = QPoint(target_pos) if target_pos is not None else QPoint(widget.pos())
+    if not animations_enabled():
+        widget.move(final_pos)
+        widget.setWindowOpacity(end_opacity)
+        return
     start_pos = QPoint(final_pos.x(), final_pos.y() + dy)
 
     widget.setWindowOpacity(start_opacity)
@@ -210,6 +224,12 @@ def animate_window_fade_out(
         if on_done:
             on_done()
         return
+    if not animations_enabled():
+        widget.hide()
+        widget.setWindowOpacity(1.0)
+        if on_done:
+            on_done()
+        return
 
     cur_pos = QPoint(widget.pos())
     end_pos = QPoint(cur_pos.x(), cur_pos.y() + dy)
@@ -261,6 +281,8 @@ def stop_child_motion(widget: QWidget) -> None:
 def animate_child_slide_in(widget: QWidget, *, dy: int = 8, duration: int = 190) -> None:
     """Give a manually positioned child a short entrance."""
     stop_child_motion(widget)
+    if not animations_enabled():
+        return
     final_pos = QPoint(widget.pos())
     start_pos = QPoint(final_pos.x(), final_pos.y() + dy)
     widget.move(start_pos)
@@ -310,6 +332,11 @@ def animate_collapsible_panel(
 ) -> None:
     """Animate from the current height so a new click can reverse the motion."""
     _stop_panel_motion(panel)
+    if not animations_enabled():
+        set_panel_expanded(panel, expand)
+        if on_step:
+            on_step()
+        return
 
     if expand:
         start_h = panel.height() if panel.isVisible() else 0
@@ -493,7 +520,7 @@ class AppleSegmentedControl(QFrame):
             except RuntimeError:
                 pass
 
-        if animate and changed and self.isVisible() and self._thumb_ready:
+        if animate and changed and self.isVisible() and self._thumb_ready and animations_enabled():
             group = QParallelAnimationGroup(self)
             ax = QPropertyAnimation(self, b"thumbX", group)
             ax.setDuration(165)
@@ -687,6 +714,9 @@ class AppleToggleSwitch(QAbstractButton):
                 old.deleteLater()
             except RuntimeError:
                 pass
+        if not animations_enabled():
+            self._set_knob_pos(1.0 if checked else 0.0)
+            return
         anim = QPropertyAnimation(self, b"knobPos", self)
         anim.setDuration(190)
         anim.setStartValue(self._knob_pos)
@@ -734,6 +764,11 @@ class AppleToggleSwitch(QAbstractButton):
         p.setBrush(QColor("#FFFFFF"))
         p.drawEllipse(knob_rect)
 
+        if self.hasFocus():
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor("#17365F"), 1.5))
+            p.drawRoundedRect(track_rect.adjusted(0.8, -1.0, 1.0, 1.0), th / 2, th / 2)
+
         # Optional label text to the right
         if self.text():
             p.setPen(QColor("#1D1D1F") if self.isEnabled() else QColor("#8E8E93"))
@@ -766,11 +801,12 @@ class ApplePulseDot(QWidget):
         self.update()
 
     def _sync_timer(self) -> None:
-        if self.isVisible() and self._mode != "paused":
+        if self.isVisible() and self._mode != "paused" and animations_enabled():
             if not self._timer.isActive():
                 self._timer.start()
         else:
             self._timer.stop()
+            self._phase = 0.0
 
     def _tick(self) -> None:
         step = 0.11 if self._mode == "processing" else 0.084

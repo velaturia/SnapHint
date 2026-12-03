@@ -6,7 +6,7 @@
 
 ## 核心功能
 
-- **多屏混合 DPI 原生截图**：全局自定义快捷键秒开（默认 `Alt+A`，冲突时自动回退至 `Ctrl+Alt+A` / `Ctrl+Shift+A` / `Alt+Q` 并托盘提示）。按显示器分别创建原生 DPI 遮罩（`CaptureSession`），解决不同缩放比双屏下的偏移与模糊；悬停自动吸附窗口与 UI 子区域（滚轮/`Tab` 切换父子层级），支持矩形、箭头、画笔、马赛克、文字标注、撤销（`Ctrl+Z`）、保存（`Ctrl+S`）、双击/回车复制。
+- **多屏混合 DPI 原生截图**：默认按 `Alt+A` 开始截图。首选键不可用时，托盘会显示本次可用的备用键（`Ctrl+Alt+A`、`Ctrl+Shift+A` 或 `Alt+Q`），下次启动会重试首选键。每台显示器以自己的缩放比例创建截图遮罩。悬停时可用滚轮或 `Tab` 切换吸附层级，按 `Enter` 选中高亮区域。框选后按 `Tab` 浏览工具栏，按 `Space` 或 `Enter` 操作当前按钮。焦点在选区时，用方向键移动选区、用 `Shift` 加方向键调整右下角，按住 `Ctrl` 可缩小调整步幅。常用快捷键为 `Ctrl+Z` 撤销、`Ctrl+S` 保存、`Ctrl+C` 复制。
 - **图内原位框选提取文字（Live Text 风格）**：点击「文」后不弹侧边大卡片，基于 Windows 本地 WinRT OCR 保留单字/词级位置，在原位贴图上直接鼠标拖动框选即可自动复制局部文字；支持双击选整行、`Ctrl+A` 全选、`Ctrl+C` 复制选中、`Alt+拖动` 移动贴图。外置悬浮条提供 `全选`、`复制选中/复制全部`、`AI精提` 与 `展开`。
 - **原位覆盖翻译（谷歌 / AI 统一体验）**：点击「译」后直接按原文排版与局部底色原位覆盖中文译文（自动跳过纯中文不额外消耗额度）；空格切换原图/译文，悬停单段看原文，双击复制单段；外置悬浮条提供 `AI精译`、`展开`、`置顶` 和 `关闭`。译文可拖到旁边置顶参考。贴图支持滚轮等比缩放、Ctrl+滚轮调透明度，按 Esc 或点滚轮中键关闭译文。
 - **AI 解惑与联网追问**：
@@ -60,7 +60,8 @@ uv pip install --python .\.venv\Scripts\python.exe -r requirements.txt
 ## 性能与安全说明
 
 - 发送给 AI 的截图长边上限 2048px；大体积截图在 JPEG（质量 90）能节省 30% 以上体积时自动转 JPEG，剪贴板与原位贴图保持原始 PNG。
-- 全局共享 keep-alive HTTP 连接池，截图时在后台预热 API 连接。选区稳定 280ms 后在本地后台预跑 WinRT OCR。识别和贴图直接使用裁切图，按需在后台编码 AI 请求图像。
+- 截图、标注、保存和 Windows 本地取字都在本机处理。选区稳定 280ms 后在本地预跑 WinRT OCR。谷歌翻译发送本地识别的文字。AI 翻译也优先发送本地识别的文字，长选区会分批逐段翻译；本地无法取字时才发送截图做识图翻译。AI 请求复用 HTTP 连接，按需在后台编码截图。
+- Windows 关闭「动画效果」时，截图工具和设置使用静态状态提示，录屏预览显示首帧，点击播放后才开始播放。
 - 结果卡流式输出仅增量更新尾部，标注层独立缓存，兼顾流畅度与低内存占用。
 
 ## 启动方式（源码模式）
@@ -79,7 +80,7 @@ uv pip install --python .\.venv\Scripts\python.exe -r requirements.txt
 .\packaging\build_release.ps1 -Version v1.0.0
 ```
 
-产出位于 `dist\轻简AI截图\` 与 `release\SnapHint-v1.0.0-win64-portable.zip`。向 GitHub 推送 `v*` 标签（如 `git tag v1.0.0 && git push origin v1.0.0`）也会通过 `.github/workflows/release.yml` 自动打包并发布到 GitHub Releases。
+产出位于 `dist\轻简AI截图\` 与 `release\SnapHint-v1.0.0-win64-portable.zip`。用 `-OutputRoot` 可将构建和发行文件放到独立目录，已经缓存依赖与 FFmpeg 时可加 `-Offline`。向 GitHub 推送 `v*` 标签也会通过 `.github/workflows/release.yml` 自动打包并发布到 GitHub Releases。
 
 ## 开源协议与版权
 

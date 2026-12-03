@@ -12,6 +12,7 @@ from typing import Any
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
     QIODevice,
     QObject,
     QPoint,
@@ -46,11 +47,13 @@ from PySide6.QtGui import (
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QApplication,
     QFileDialog,
     QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QMenu,
     QMessageBox,
@@ -69,6 +72,7 @@ from ui_motion import (
     animate_child_slide_in,
     animate_collapsible_panel,
     animate_window_pop_in,
+    animations_enabled,
     set_panel_expanded,
     stop_child_motion,
     stop_window_motion,
@@ -226,16 +230,24 @@ _SESSION_HOTKEYS: dict[int, tuple[int, int]] = {
 }
 
 
-COLOR_PRESETS = [
-    "#FF4D4F",  # Red
-    "#FAAD14",  # Yellow
-    "#07C160",  # WeChat Green
-    "#1677FF",  # Blue
-    "#FFFFFF",  # White
-    "#1F1F1F",  # Black
-]
+COLOR_PRESETS = {
+    "#FF4D4F": "红色",
+    "#FAAD14": "黄色",
+    "#07C160": "绿色",
+    "#1677FF": "蓝色",
+    "#FFFFFF": "白色",
+    "#1F1F1F": "黑色",
+}
 
 THICKNESS_PRESETS = [2, 4, 7]
+MIN_RECORD_PIXELS = 16
+SELECTION_STEP = 6
+ARROW_STEPS = {
+    Qt.Key.Key_Left: QPoint(-1, 0),
+    Qt.Key.Key_Right: QPoint(1, 0),
+    Qt.Key.Key_Up: QPoint(0, -1),
+    Qt.Key.Key_Down: QPoint(0, 1),
+}
 
 
 @dataclass
@@ -543,7 +555,7 @@ class FloatingToolbar(QFrame):
         super().__init__(parent)
         self.setObjectName("CaptureToolbarContainer")
         self._active_tool = ""
-        self._color = COLOR_PRESETS[0]
+        self._color = next(iter(COLOR_PRESETS))
         self._thickness = THICKNESS_PRESETS[1]
 
         self._root = QVBoxLayout(self)
@@ -660,12 +672,16 @@ class FloatingToolbar(QFrame):
             b.setFixedSize(28, 28)
             b.setCheckable(True)
             b.setChecked(t == self._thickness)
-            b.setToolTip(["细", "中", "粗"][idx])
+            name = ("细线", "中线", "粗线")[idx]
+            b.setToolTip(name)
+            b.setAccessibleName(name)
+            b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setStyleSheet(
                 "QPushButton { border-radius: 14px; border: 1.5px solid transparent; background: transparent; }"
                 "QPushButton:hover { background: rgba(0, 0, 0, 12); }"
                 "QPushButton:checked { border: 1.5px solid #007AFF; background: rgba(0, 122, 255, 22); }"
+                "QPushButton:focus { border: 2px solid #17365F; }"
             )
             pm = QPixmap(44, 44)
             pm.setDevicePixelRatio(2.0)
@@ -686,16 +702,20 @@ class FloatingToolbar(QFrame):
         sub_lay.addWidget(self._color_sep)
 
         self._color_btns: list[tuple[str, QPushButton]] = []
-        for hex_c in COLOR_PRESETS:
+        for hex_c, name in COLOR_PRESETS.items():
             cb = QPushButton()
-            cb.setFixedSize(22, 22)
+            cb.setFixedSize(24, 24)
             cb.setCheckable(True)
             cb.setChecked(hex_c == self._color)
+            cb.setToolTip(name)
+            cb.setAccessibleName(name)
+            cb.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             cb.setCursor(Qt.CursorShape.PointingHandCursor)
             border = "#C7C7CC" if hex_c.upper() == "#FFFFFF" else "rgba(0, 0, 0, 28)"
             cb.setStyleSheet(
-                f"QPushButton {{ background: {hex_c}; border-radius: 11px; border: 1.5px solid {border}; }}"
+                f"QPushButton {{ background: {hex_c}; border-radius: 12px; border: 1.5px solid {border}; }}"
                 f"QPushButton:checked {{ border: 2.5px solid #007AFF; }}"
+                "QPushButton:focus { border: 3px solid #17365F; }"
             )
             cb.clicked.connect(lambda _=False, hc=hex_c: self._set_color(hc))
             self._color_btns.append((hex_c, cb))
@@ -718,8 +738,11 @@ class FloatingToolbar(QFrame):
         rec_shadow.setColor(QColor(16, 32, 55, 19))
         self._rec_bar.setGraphicsEffect(rec_shadow)
 
-        self._rec_layout = QHBoxLayout(self._rec_bar)
-        self._rec_layout.setContentsMargins(10, 8, 10, 8)
+        rec_content = QVBoxLayout(self._rec_bar)
+        rec_content.setContentsMargins(10, 8, 10, 8)
+        rec_content.setSpacing(5)
+        self._rec_layout = QHBoxLayout()
+        rec_content.addLayout(self._rec_layout)
         self._rec_layout.setSpacing(10)
         self._rec_format_group = QWidget()
         format_lay = QHBoxLayout(self._rec_format_group)
@@ -785,14 +808,19 @@ class FloatingToolbar(QFrame):
         self._rec_audio_sep = self._make_sep()
         options_lay.addWidget(self._rec_audio_sep)
 
-        btn_start_rec = QPushButton("开始录制")
-        btn_start_rec.setObjectName("RecStartBtn")
-        btn_start_rec.setFixedHeight(34)
-        btn_start_rec.setIcon(_make_vector_icon("rec_dot", color="#FFFFFF", size=11))
-        btn_start_rec.setIconSize(QSize(11, 11))
-        btn_start_rec.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_start_rec.clicked.connect(self._emit_start_record)
-        options_lay.addWidget(btn_start_rec)
+        self._btn_start_rec = QPushButton("开始录制")
+        self._btn_start_rec.setObjectName("RecStartBtn")
+        self._btn_start_rec.setFixedHeight(34)
+        self._btn_start_rec.setIcon(_make_vector_icon("rec_dot", color="#FFFFFF", size=11))
+        self._btn_start_rec.setIconSize(QSize(11, 11))
+        self._btn_start_rec.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_start_rec.clicked.connect(self._emit_start_record)
+        options_lay.addWidget(self._btn_start_rec)
+        self._rec_size_hint = QLabel(f"请扩大选区，宽和高都需要至少 {MIN_RECORD_PIXELS} 像素。")
+        self._rec_size_hint.setObjectName("RecSizeHint")
+        self._rec_size_hint.setWordWrap(True)
+        rec_content.addWidget(self._rec_size_hint)
+        self.set_recordable(False)
 
         self._sync_rec_toggle_icons()
         self._rec_bar.hide()
@@ -824,7 +852,6 @@ class FloatingToolbar(QFrame):
             }
             QToolButton:hover { background: rgba(15, 23, 42, 12); }
             QToolButton:pressed { background: rgba(15, 23, 42, 22); }
-            QToolButton:focus { border-color: #007AFF; }
             QToolButton#AskToolBtn {
                 color: #2F5E98;
                 font-family: "Microsoft YaHei UI";
@@ -842,7 +869,6 @@ class FloatingToolbar(QFrame):
             }
             QToolButton#ConfirmToolBtn:hover { background: #2D68C3; }
             QToolButton#ConfirmToolBtn:pressed { background: #1C4DA5; }
-            QToolButton#ConfirmToolBtn:focus { border-color: #173D84; }
             QToolButton:checked {
                 background: rgba(0, 122, 255, 22);
                 border: 1px solid rgba(0, 122, 255, 92);
@@ -851,10 +877,12 @@ class FloatingToolbar(QFrame):
                 background: rgba(255, 59, 48, 18);
                 border: 1px solid rgba(255, 59, 48, 76);
             }
+            QToolButton:focus, QToolButton#AskToolBtn:focus, QToolButton#RecToolBtn:focus,
+            QToolButton#ConfirmToolBtn:focus { border: 2px solid #102849; }
             QPushButton#RecTogglePill {
                 background: transparent;
-                color: #8E8E93;
-                border: none;
+                color: #566274;
+                border: 1px solid transparent;
                 border-radius: 8px;
                 padding: 0px 9px;
                 font-family: "Microsoft YaHei UI";
@@ -877,10 +905,11 @@ class FloatingToolbar(QFrame):
                 color: #8E8E93;
                 background: transparent;
             }
+            QLabel#RecSizeHint { color: #4C586B; font-size: 12px; }
             QPushButton#RecStartBtn {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FF453A, stop:1 #FF3B30);
+                background: #B82D26;
                 color: #FFFFFF;
-                border: none;
+                border: 1px solid #B82D26;
                 border-radius: 14px;
                 padding: 0px 13px;
                 font-family: "Microsoft YaHei UI";
@@ -888,11 +917,13 @@ class FloatingToolbar(QFrame):
                 font-weight: 600;
             }
             QPushButton#RecStartBtn:hover {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F0382D, stop:1 #E02B20);
+                background: #A52923;
             }
             QPushButton#RecStartBtn:pressed {
-                background: #CC251B;
+                background: #90201A;
             }
+            QPushButton#RecStartBtn:disabled { background: #E6EBF2; color: #566274; border-color: #E6EBF2; }
+            QPushButton#RecTogglePill:focus, QPushButton#RecStartBtn:focus { border: 2px solid #102849; }
             """
         )
 
@@ -928,6 +959,11 @@ class FloatingToolbar(QFrame):
         if self._rec_layout.direction() != rec_direction:
             self._rec_layout.setDirection(rec_direction)
             self._rec_bar.updateGeometry()
+
+    def set_recordable(self, ready: bool) -> None:
+        self._btn_start_rec.setEnabled(ready)
+        self._rec_size_hint.setVisible(not ready)
+        self._btn_start_rec.setAccessibleDescription("" if ready else self._rec_size_hint.text())
 
     def set_above_selection(self, above: bool) -> None:
         direction = QVBoxLayout.Direction.BottomToTop if above else QVBoxLayout.Direction.TopToBottom
@@ -1059,6 +1095,8 @@ class FloatingToolbar(QFrame):
             self._rec_fps = 60 if high else 30
 
     def _emit_start_record(self) -> None:
+        if not self._btn_start_rec.isEnabled():
+            return
         with_audio = self._rec_audio if self._rec_fmt == "mp4" else False
         self.record_requested.emit(self._rec_fmt, with_audio, self._rec_fps, self._rec_mouse)
 
@@ -1136,6 +1174,7 @@ class InlineAskBar(QFrame):
         row.setSpacing(8)
         self._input = QLineEdit()
         self._input.setObjectName("AskInput")
+        self._input.setAccessibleName("输入截图问题")
         self._input.setMinimumWidth(320)
         self._input.returnPressed.connect(self._on_submit)
         row.addWidget(self._input, 1)
@@ -1325,6 +1364,7 @@ class CaptureOverlay(QWidget):
         self._screen = screen
         self._session = session
         self._take_focus = take_focus
+        self._allow_activation = take_focus
         self._owns_detector = detector is None
         self._prefetch_timer = QTimer(self)
         self._prefetch_timer.setInterval(280)
@@ -1335,14 +1375,13 @@ class CaptureOverlay(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
         )
-        if not take_focus:
-            flags |= Qt.WindowType.WindowDoesNotAcceptFocus
         self.setWindowFlags(flags)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
-        if not take_focus:
-            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName("截图选区")
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.CrossCursor)
 
@@ -1419,7 +1458,7 @@ class CaptureOverlay(QWidget):
         self._resize_edges = ""
 
         self._active_tool = ""
-        self._color = COLOR_PRESETS[0]
+        self._color = next(iter(COLOR_PRESETS))
         self._thickness = THICKNESS_PRESETS[1]
         self._annotations: list[Annotation] = []
         self._ann_version = 0
@@ -1471,7 +1510,7 @@ class CaptureOverlay(QWidget):
             hwnd = int(self.winId())
             ex_style = _get_win_long(hwnd, _GWL_EXSTYLE)
             ex_style |= _WS_EX_TOOLWINDOW | _WS_EX_LAYERED
-            if self._take_focus:
+            if self._allow_activation:
                 ex_style &= ~_WS_EX_NOACTIVATE
             else:
                 ex_style |= _WS_EX_NOACTIVATE
@@ -1479,7 +1518,7 @@ class CaptureOverlay(QWidget):
             # 254/255 alpha is visually identical and GPU-composited, while opting out of opaque fullscreen detection
             _u32.SetLayeredWindowAttributes(hwnd, 0, 254, _LWA_ALPHA)
             swp_flags = _SWP_NOMOVE | _SWP_NOSIZE | _SWP_FRAMECHANGED
-            if not self._take_focus:
+            if not self._allow_activation:
                 swp_flags |= _SWP_NOACTIVATE
             _u32.SetWindowPos(
                 hwnd,
@@ -1493,9 +1532,27 @@ class CaptureOverlay(QWidget):
         except Exception:
             pass
 
+    def _activate_keyboard(self) -> None:
+        if not self._allow_activation:
+            self._allow_activation = True
+            self._apply_non_fullscreen_win32_style()
+        self.raise_()
+        self.activateWindow()
+        self.setFocus()
+        _u32.SetForegroundWindow(int(self.winId()))
+        self._arm_session_hotkeys()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and self.has_selection():
+            self._disarm_session_hotkeys()
+
     def _arm_session_hotkeys(self) -> None:
         if self._session is not None:
             self._session.arm_hotkeys()
+            return
+        if self.isActiveWindow() and self.has_selection():
+            self._disarm_session_hotkeys()
             return
         app = QApplication.instance()
         if app is not None and not self._filter_installed:
@@ -1526,12 +1583,17 @@ class CaptureOverlay(QWidget):
         elif hid == _HK_ASK:
             self._open_inline_ask()
         elif hid == _HK_ENTER:
-            if not self._selection.isNull():
+            if self.has_selection():
                 self._copy_and_close()
+            else:
+                self._select_hovered_area()
         elif hid == _HK_TAB:
-            if self._selection.isNull() and len(self._hover_candidates) > 1:
-                self._hover_index = (self._hover_index + 1) % len(self._hover_candidates)
-                self._set_hover_target(QRect(self._hover_candidates[self._hover_index]))
+            if self.has_selection():
+                self._activate_keyboard()
+                if self.isActiveWindow():
+                    self.focusNextPrevChild(True)
+            else:
+                self._cycle_hover_level(True)
         elif hid == _HK_UNDO:
             self._undo()
         elif hid == _HK_COPY:
@@ -1549,12 +1611,7 @@ class CaptureOverlay(QWidget):
         self.show()
         self._apply_non_fullscreen_win32_style()
         if self._take_focus and (self._screen is None or self._screen_rect.contains(cursor_global)):
-            self.raise_()
-            self.activateWindow()
-            try:
-                _u32.SetForegroundWindow(int(self.winId()))
-            except Exception:
-                pass
+            self._activate_keyboard()
             _release_cursor_clip()
         if self._session is None:
             self._arm_session_hotkeys()
@@ -1594,7 +1651,7 @@ class CaptureOverlay(QWidget):
             self._repaint_rects(old_disp)
             return
 
-        if self._hover_display_rect.isNull() or not self.isVisible():
+        if self._hover_display_rect.isNull() or not self.isVisible() or not animations_enabled():
             self._hover_display_rect = QRectF(target)
             self._repaint_rects(old_disp, target)
             return
@@ -1629,10 +1686,10 @@ class CaptureOverlay(QWidget):
 
     def clear_selection(self) -> None:
         self._prefetch_timer.stop()
-        self._close_inline_ask()
-        self._cancel_text_input()
         old_sel = self._selection
         self._selection = QRect()
+        self._close_inline_ask(restore_focus=False)
+        self._cancel_text_input(restore_focus=False)
         self._state = "idle"
         self._annotations.clear()
         self._current_ann = None
@@ -1684,6 +1741,45 @@ class CaptureOverlay(QWidget):
         if new_idx != self._hover_index:
             self._hover_index = new_idx
             self._set_hover_target(QRect(self._hover_candidates[self._hover_index]))
+
+    def _cycle_hover_level(self, forward: bool) -> None:
+        if len(self._hover_candidates) > 1:
+            step = 1 if forward else -1
+            self._hover_index = (self._hover_index + step) % len(self._hover_candidates)
+            self._set_hover_target(QRect(self._hover_candidates[self._hover_index]))
+
+    def _select_hovered_area(self) -> None:
+        if self._session is not None:
+            self._session.notify_selection_started(self)
+        region = self._hover_rect if not self._hover_rect.isNull() else self.rect()
+        self._accept_selection(region)
+
+    def _accept_selection(self, region: QRect) -> None:
+        self._detector.stop_enrichment()
+        self._stop_hover_anim()
+        self._selection = QRect(region)
+        self._hover_rect = QRect()
+        self._hover_display_rect = QRectF()
+        self._reposition_toolbar(animate=True)
+        self._activate_keyboard()
+        self.update()
+
+    def _adjust_selection(self, direction: QPoint, modifiers: Qt.KeyboardModifier) -> None:
+        old = self._selection
+        step = 1 if modifiers & Qt.KeyboardModifier.ControlModifier else SELECTION_STEP
+        delta = direction * step
+        updated = QRect(old)
+        if modifiers & Qt.KeyboardModifier.ShiftModifier:
+            updated.setRight(max(old.left() + 5, min(self.rect().right(), old.right() + delta.x())))
+            updated.setBottom(max(old.top() + 5, min(self.rect().bottom(), old.bottom() + delta.y())))
+        else:
+            updated.translate(delta)
+            updated.moveLeft(max(0, min(updated.left(), self.width() - updated.width())))
+            updated.moveTop(max(0, min(updated.top(), self.height() - updated.height())))
+        if updated != old:
+            self._selection = updated
+            self._reposition_toolbar()
+            self._repaint_rects(old, updated)
 
     def _has_focus_annotations(self) -> bool:
         return any(a.kind in ("rect", "arrow", "brush", "text") for a in self._annotations)
@@ -1739,12 +1835,12 @@ class CaptureOverlay(QWidget):
         self._ask_bar.activateWindow()
         self._ask_bar.focus_input()
 
-    def _close_inline_ask(self) -> None:
+    def _close_inline_ask(self, *, restore_focus: bool = True) -> None:
         if self._ask_open():
             stop_window_motion(self._ask_bar)
             self._ask_bar.hide()
-            if self.isVisible():
-                self._arm_session_hotkeys()
+            if restore_focus and self.isVisible():
+                self._activate_keyboard()
 
     def _position_ask_bar(self) -> None:
         self._ask_bar.adjustSize()
@@ -1809,14 +1905,14 @@ class CaptureOverlay(QWidget):
             f"border: 1px dashed rgba(255,255,255,140); border-radius: 4px; padding: 2px 6px; }}"
         )
 
-    def _cancel_text_input(self) -> None:
+    def _cancel_text_input(self, *, restore_focus: bool = True) -> None:
         if self._text_input is None:
             return
         self._text_input.close()
         self._text_input.deleteLater()
         self._text_input = None
-        if self.isVisible():
-            self._arm_session_hotkeys()
+        if restore_focus and self.isVisible():
+            self._activate_keyboard()
         self._repaint_rects(self._selection)
 
     def _commit_text_input(self) -> None:
@@ -1839,7 +1935,7 @@ class CaptureOverlay(QWidget):
         self._text_input.deleteLater()
         self._text_input = None
         if self.isVisible() and not self._ask_open():
-            self._arm_session_hotkeys()
+            self._activate_keyboard()
         self._sync_annotation_hint()
         self._repaint_rects(self._selection)
 
@@ -1891,6 +1987,7 @@ class CaptureOverlay(QWidget):
             if screen:
                 bounds = screen.geometry().translated(-self._origin_global)
         self._toolbar.fit_to_width(bounds.width() - 16)
+        self._toolbar.set_recordable(self._selection_is_recordable())
         room_below = bounds.bottom() - r.bottom()
         room_above = r.top() - bounds.top()
         above = room_below < self._toolbar.preferred_open_height() + 12 and room_above > room_below
@@ -2020,13 +2117,24 @@ class CaptureOverlay(QWidget):
         if target.suffix.lower() not in (".png", ".jpg", ".jpeg"):
             suffix = ".jpg" if selected_filter.startswith("JPEG") else ".png"
             target = target.with_name(target.name + suffix)
+            if target.exists() and QMessageBox.question(
+                None,
+                "替换现有截图？",
+                f"“{target.name}”已存在。要用当前截图替换它吗？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            ) != QMessageBox.StandardButton.Yes:
+                self._restore_after_save()
+                return
         worker = _SaveImageWorker(target, img)
         worker.completed.connect(self._on_image_saved)
         background_tasks().start(worker)
 
     def _on_image_saved(self, error: str) -> None:
         if error:
-            QMessageBox.warning(None, "截图保存失败", error)
+            QMessageBox.warning(
+                None, "截图保存失败", f"{error}\n\n可换一个保存位置，或关闭占用文件的程序后重试。"
+            )
             self._restore_after_save()
         else:
             self._finish_close()
@@ -2045,7 +2153,7 @@ class CaptureOverlay(QWidget):
             self._ask_bar.activateWindow()
             self._ask_bar.focus_input()
         else:
-            self._arm_session_hotkeys()
+            self._activate_keyboard()
         self._restore_ask_after_save = False
         if self._session is not None:
             self._session.resume_cursor_guard()
@@ -2064,7 +2172,7 @@ class CaptureOverlay(QWidget):
         self._finish_close()
 
     def _emit_record(self, fmt: str, with_audio: bool, fps: int, draw_mouse: bool) -> None:
-        if self._selection.isNull() or self._selection.width() < 16 or self._selection.height() < 16:
+        if not self._selection_is_recordable():
             return
         self._commit_text_input()
         logical_global_rect = QRect(
@@ -2138,6 +2246,12 @@ class CaptureOverlay(QWidget):
         else:
             self._cancel()
 
+    def focusNextPrevChild(self, forward: bool) -> bool:
+        if not self.has_selection():
+            self._cycle_hover_level(forward)
+            return True
+        return super().focusNextPrevChild(forward)
+
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if self._text_input is not None:
             if event.key() == Qt.Key.Key_Escape:
@@ -2147,26 +2261,36 @@ class CaptureOverlay(QWidget):
             super().keyPressEvent(event)
             return
 
-        if event.key() == Qt.Key.Key_Escape:
+        key = event.key()
+        modifiers = event.modifiers()
+        if key == Qt.Key.Key_Escape:
             self._handle_escape()
         elif self._state != "idle":
             return
-        elif event.key() == Qt.Key.Key_Tab and self._selection.isNull() and len(self._hover_candidates) > 1:
-            self._hover_index = (self._hover_index + 1) % len(self._hover_candidates)
-            self._set_hover_target(QRect(self._hover_candidates[self._hover_index]))
-        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            if not self._selection.isNull():
-                if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
-                    self._open_inline_ask()
+        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if not self.has_selection():
+                self._select_hovered_area()
+            elif modifiers & Qt.KeyboardModifier.ShiftModifier:
+                self._open_inline_ask()
+            else:
+                focused = self.focusWidget()
+                if isinstance(focused, QAbstractButton) and focused.isEnabled():
+                    focused.click()
                 else:
                     self._copy_and_close()
-        elif event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            if event.key() == Qt.Key.Key_Z:
+        elif key in ARROW_STEPS and self.hasFocus() and self.has_selection():
+            self._adjust_selection(ARROW_STEPS[key], modifiers)
+        elif modifiers & Qt.KeyboardModifier.ControlModifier:
+            if key == Qt.Key.Key_Z:
                 self._undo()
-            elif event.key() == Qt.Key.Key_C and not self._selection.isNull():
+            elif key == Qt.Key.Key_C and self.has_selection():
                 self._copy_and_close()
-            elif event.key() == Qt.Key.Key_S and not self._selection.isNull():
+            elif key == Qt.Key.Key_S and self.has_selection():
                 self._save_image()
+            else:
+                super().keyPressEvent(event)
+        else:
+            super().keyPressEvent(event)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         if self._state == "idle" and self._selection.isNull() and len(self._hover_candidates) > 1:
@@ -2290,8 +2414,7 @@ class CaptureOverlay(QWidget):
             self._selection = QRect(pos, QSize(1, 1))
         self.update()
 
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        pos = event.position().toPoint()
+    def _update_selection_drag(self, pos: QPoint) -> None:
         if self._state == "pending_click":
             if (pos - self._drag_origin).manhattanLength() >= 5:
                 self._detector.stop_enrichment()
@@ -2334,6 +2457,11 @@ class CaptureOverlay(QWidget):
                 r.setBottom(min(self.height() - 1, max(pos.y(), r.top() + 8)))
             self._selection = r.normalized()
             self._repaint_rects(old_sel, self._selection)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        pos = event.position().toPoint()
+        if self._state in ("pending_click", "selecting", "moving", "resizing"):
+            self._update_selection_drag(pos)
         elif self._state == "drawing" and self._current_ann is not None:
             self._update_drawing(self._current_ann, pos)
         else:
@@ -2382,16 +2510,12 @@ class CaptureOverlay(QWidget):
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             return
+        if self._state in ("pending_click", "selecting", "moving", "resizing"):
+            self._update_selection_drag(event.position().toPoint())
         if self._state == "pending_click":
             self._state = "idle"
             if self._pressed_hover_rect.width() >= 6 and self._pressed_hover_rect.height() >= 6:
-                self._detector.stop_enrichment()
-                self._stop_hover_anim()
-                self._selection = QRect(self._pressed_hover_rect)
-                self._hover_rect = QRect()
-                self._hover_display_rect = QRectF()
-                self._reposition_toolbar(animate=True)
-                self._repaint_rects(self._selection)
+                self._accept_selection(self._pressed_hover_rect)
             else:
                 self.update()
         elif self._state in ("selecting", "moving", "resizing"):
@@ -2399,12 +2523,14 @@ class CaptureOverlay(QWidget):
             self._state = "idle"
             if self._selection.width() >= 6 and self._selection.height() >= 6:
                 self._reposition_toolbar(animate=new_selection)
+                self._activate_keyboard()
                 self._repaint_rects(self._selection)
             else:
                 old_sel = self._selection
                 self._selection = QRect()
                 if self._toolbar_widget is not None:
                     self._toolbar_widget.hide()
+                self._arm_session_hotkeys()
                 self._update_hover(event.position().toPoint())
                 self._repaint_rects(old_sel, self._hover_rect)
         elif self._state == "drawing":
@@ -2421,9 +2547,16 @@ class CaptureOverlay(QWidget):
                     self._sync_annotation_hint()
             self._discard_current_drawing()
 
-    def _draw_size_badge(self, p: QPainter, r: QRect) -> None:
+    def _selection_pixel_size(self, r: QRect) -> tuple[int, int]:
         pw = round((r.right() + 1) * self._dpr) - round(r.left() * self._dpr)
         ph = round((r.bottom() + 1) * self._dpr) - round(r.top() * self._dpr)
+        return pw, ph
+
+    def _selection_is_recordable(self) -> bool:
+        return self.has_selection() and min(self._selection_pixel_size(self._selection)) >= MIN_RECORD_PIXELS
+
+    def _draw_size_badge(self, p: QPainter, r: QRect) -> None:
+        pw, ph = self._selection_pixel_size(r)
         label = f"{pw} × {ph}"
         p.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
         fm = p.fontMetrics()
@@ -2613,12 +2746,7 @@ class CaptureSession(QObject):
             if active_ov is None and self._overlays:
                 active_ov = self._overlays[0]
             if active_ov is not None:
-                active_ov.raise_()
-                active_ov.activateWindow()
-                try:
-                    _u32.SetForegroundWindow(int(active_ov.winId()))
-                except Exception:
-                    pass
+                active_ov._activate_keyboard()
             _release_cursor_clip()
             # Keep cursor unclipped if the game finishes one last frame during focus transition
             self._unclip_timer = QTimer(self)
@@ -2642,6 +2770,9 @@ class CaptureSession(QObject):
             _release_cursor_clip()
 
     def arm_hotkeys(self) -> None:
+        if any(ov.isActiveWindow() and ov.has_selection() for ov in self._overlays):
+            self.disarm_hotkeys()
+            return
         app = QApplication.instance()
         if app is not None and not self._filter_installed:
             app.installNativeEventFilter(self._session_hotkeys)
