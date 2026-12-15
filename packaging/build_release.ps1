@@ -1,11 +1,12 @@
 ﻿param(
     [string]$Version = "v1.0.0",
     [string]$PyInstallerVersion = "6.22.3",
-    [string]$FfmpegReleaseTag = "autobuild-2026-11-27-12-42",
-    [string]$FfmpegArchiveName = "ffmpeg-N-129333-g7fdb4c2341-win64-gpl-shared.zip",
-    [string]$FfmpegUrl = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-27-12-42/ffmpeg-N-129333-g7fdb4c2341-win64-gpl-shared.zip",
-    [string]$FfmpegSha256 = "b0b227ae7345d8a9bb5ff3ba82d6527fbe0e30346cb86b2701de3f82b24fb8d7",
-    [string]$FfmpegCommit = "7fdb4c2341",
+    [string]$FfmpegReleaseTag = "latest",
+    [string]$FfmpegArchiveName = "ffmpeg-master-latest-win64-gpl-shared.zip",
+    [string]$FfmpegUrl = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip",
+    [string]$FfmpegChecksumUrl = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/checksums.sha256",
+    [string]$FfmpegSha256 = "",
+    [string]$FfmpegCommit = "",
     [string]$OutputRoot,
     [switch]$Offline,
     [switch]$SkipFfmpegDownload,
@@ -24,7 +25,8 @@ $BuildPython = Join-Path $BuildVenv "Scripts\python.exe"
 $SpecFile = Join-Path $PSScriptRoot "SnapHint.spec"
 $VendorDir = Join-Path $PSScriptRoot "vendor"
 $FfmpegZip = Join-Path $VendorDir $FfmpegArchiveName
-$FfmpegStage = Join-Path $VendorDir ("ffmpeg-bin-" + $FfmpegCommit)
+$FfmpegStageSuffix = if ($FfmpegCommit) { $FfmpegCommit } else { $FfmpegReleaseTag }
+$FfmpegStage = Join-Path $VendorDir ("ffmpeg-bin-" + $FfmpegStageSuffix)
 if (-not $OutputRoot) { $OutputRoot = $ProjectDir }
 $OutputRoot = [System.IO.Path]::GetFullPath($OutputRoot)
 $DistRoot = Join-Path $OutputRoot "dist"
@@ -72,33 +74,74 @@ Write-Host "==> [2/5] Pre-generating comtypes UIAutomationClient wrapper" -Foreg
 & $BuildPython -c "import comtypes.client as cc; cc.GetModule('UIAutomationCore.dll'); from comtypes.gen import UIAutomationClient; print('UIA wrapper ready:', UIAutomationClient.__file__)"
 Assert-ExitCode "comtypes UIAutomationClient generation"
 
-Write-Host "==> [3/5] Preparing pinned FFmpeg ($FfmpegArchiveName)" -ForegroundColor Cyan
+Write-Host "==> [3/5] Preparing FFmpeg ($FfmpegArchiveName)" -ForegroundColor Cyan
 New-Item -ItemType Directory -Force -Path $VendorDir | Out-Null
-if (-not $Offline -and -not $SkipFfmpegDownload -and -not (Test-Path (Join-Path $FfmpegStage "ffmpeg.exe"))) {
-    if (-not (Test-Path $FfmpegZip)) {
+$ResolvedFfmpegSha256 = $FfmpegSha256.Trim().ToLowerInvariant()
+
+if (-not $Offline -and -not $SkipFfmpegDownload) {
+    if (-not $ResolvedFfmpegSha256 -and $FfmpegChecksumUrl) {
+        Write-Host "    Fetching FFmpeg checksum manifest $FfmpegChecksumUrl ..."
+        $ChecksumLines = & curl.exe -fsSL --retry 3 --retry-delay 2 $FfmpegChecksumUrl
+        Assert-ExitCode "curl ffmpeg checksums"
+        $MatchedLine = $ChecksumLines | Where-Object { $_ -match ("^([0-9a-fA-F]{64})\s+\*?" + [regex]::Escape($FfmpegArchiveName) + "$") } | Select-Object -First 1
+        if (-not $MatchedLine) {
+            throw "Could not find SHA256 entry for '$FfmpegArchiveName' in $FfmpegChecksumUrl"
+        }
+        $ResolvedFfmpegSha256 = ($MatchedLine -split '\s+')[0].Trim().ToLowerInvariant()
+        Write-Host "    Resolved expected FFmpeg SHA256: $ResolvedFfmpegSha256"
+    }
+
+    $NeedsExtract = -not (Test-Path (Join-Path $FfmpegStage "ffmpeg.exe"))
+    $NeedDownload = -not (Test-Path $FfmpegZip)
+    if (-not $NeedDownload -and $ResolvedFfmpegSha256) {
+        $CachedHash = (Get-FileHash -Path $FfmpegZip -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($CachedHash -ne $ResolvedFfmpegSha256) {
+            Write-Host "    Cached FFmpeg archive hash differs from latest release; re-downloading..."
+            $NeedDownload = $true
+            $NeedsExtract = $true
+        }
+    }
+
+    if ($NeedDownload) {
         Write-Host "    Downloading $FfmpegUrl ..."
         curl.exe -fL --retry 3 --retry-delay 2 $FfmpegUrl -o $FfmpegZip
         Assert-ExitCode "curl ffmpeg"
-    }
-    Assert-Sha256 -Path $FfmpegZip -ExpectedHash $FfmpegSha256
-    Write-Host "    FFmpeg archive SHA256 verified: $FfmpegSha256" -ForegroundColor Green
-
-    $ExtractTmp = Join-Path $VendorDir "_extract_tmp"
-    if (Test-Path $ExtractTmp) { Remove-Item -Recurse -Force $ExtractTmp }
-    Expand-Archive -Path $FfmpegZip -DestinationPath $ExtractTmp -Force
-
-    $BinDir = Get-ChildItem -Path $ExtractTmp -Directory | ForEach-Object { Join-Path $_.FullName "bin" } | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if (-not $BinDir) {
-        throw "Could not locate bin/ directory inside downloaded FFmpeg archive."
+        $NeedsExtract = $true
     }
 
-    if (Test-Path $FfmpegStage) { Remove-Item -Recurse -Force $FfmpegStage }
-    New-Item -ItemType Directory -Force -Path $FfmpegStage | Out-Null
+    if ($ResolvedFfmpegSha256) {
+        Assert-Sha256 -Path $FfmpegZip -ExpectedHash $ResolvedFfmpegSha256
+        Write-Host "    FFmpeg archive SHA256 verified: $ResolvedFfmpegSha256" -ForegroundColor Green
+    } else {
+        $ResolvedFfmpegSha256 = (Get-FileHash -Path $FfmpegZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
 
-    Copy-Item -Path (Join-Path $BinDir "ffmpeg.exe") -Destination $FfmpegStage -Force
-    Copy-Item -Path (Join-Path $BinDir "ffprobe.exe") -Destination $FfmpegStage -Force
-    Get-ChildItem -Path $BinDir -Filter "*.dll" | Copy-Item -Destination $FfmpegStage -Force
-    Remove-Item -Recurse -Force $ExtractTmp
+    if ($NeedsExtract) {
+        $ExtractTmp = Join-Path $VendorDir "_extract_tmp"
+        if (Test-Path $ExtractTmp) { Remove-Item -Recurse -Force $ExtractTmp }
+        Expand-Archive -Path $FfmpegZip -DestinationPath $ExtractTmp -Force
+
+        $BinDir = Get-ChildItem -Path $ExtractTmp -Directory | ForEach-Object { Join-Path $_.FullName "bin" } | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $BinDir) {
+            throw "Could not locate bin/ directory inside downloaded FFmpeg archive."
+        }
+
+        if (Test-Path $FfmpegStage) { Remove-Item -Recurse -Force $FfmpegStage }
+        New-Item -ItemType Directory -Force -Path $FfmpegStage | Out-Null
+
+        Copy-Item -Path (Join-Path $BinDir "ffmpeg.exe") -Destination $FfmpegStage -Force
+        Copy-Item -Path (Join-Path $BinDir "ffprobe.exe") -Destination $FfmpegStage -Force
+        Get-ChildItem -Path $BinDir -Filter "*.dll" | Copy-Item -Destination $FfmpegStage -Force
+        Remove-Item -Recurse -Force $ExtractTmp
+    }
+} elseif (-not (Test-Path (Join-Path $FfmpegStage "ffmpeg.exe"))) {
+    $FallbackStage = Get-ChildItem -Path $VendorDir -Directory -Filter "ffmpeg-bin-*" -ErrorAction SilentlyContinue |
+        Where-Object { (Test-Path (Join-Path $_.FullName "ffmpeg.exe")) -and (Test-Path (Join-Path $_.FullName "ffprobe.exe")) } |
+        Select-Object -First 1
+    if ($FallbackStage) {
+        $FfmpegStage = $FallbackStage.FullName
+        Write-Host "    Using cached local FFmpeg stage: $FfmpegStage"
+    }
 }
 
 $BundledFfmpegExe = Join-Path $FfmpegStage "ffmpeg.exe"
@@ -110,6 +153,9 @@ if (-not (Test-Path $BundledFfmpegExe) -or -not (Test-Path $BundledFfprobeExe)) 
 Write-Host "    Verifying bundled FFmpeg encoders & filters..."
 $FfmpegVerLines = & $BundledFfmpegExe -version 2>&1
 $FfmpegVerSummary = ($FfmpegVerLines | Select-Object -First 3) -join "`n"
+if (-not $FfmpegCommit -and $FfmpegVerSummary -match '-g([0-9a-fA-F]{7,40})') {
+    $FfmpegCommit = $Matches[1].ToLowerInvariant()
+}
 $Encoders = & $BundledFfmpegExe -hide_banner -encoders 2>&1 | Out-String
 $Filters = & $BundledFfmpegExe -hide_banner -filters 2>&1 | Out-String
 $Devices = & $BundledFfmpegExe -hide_banner -devices 2>&1 | Out-String
@@ -140,6 +186,12 @@ Copy-Item -Path (Join-Path $ProjectDir "LICENSE") -Destination $DistAppDir -Forc
 Copy-Item -Path (Join-Path $ProjectDir "LICENSE.LGPLv3") -Destination $DistAppDir -Force
 
 $NoticesBase = Get-Content -Path (Join-Path $ProjectDir "THIRD_PARTY_NOTICES.md") -Raw -Encoding UTF8
+$ProvenanceSha256 = if ($ResolvedFfmpegSha256) { $ResolvedFfmpegSha256 } else { "local-cached" }
+$ProvenanceCommitLine = if ($FfmpegCommit) {
+    "- **FFmpeg Upstream Commit**: https://github.com/FFmpeg/FFmpeg/commit/$FfmpegCommit"
+} else {
+    "- **FFmpeg Upstream Commit**: see FFmpeg Build Info below"
+}
 $BuildRecord = @"
 
 ---
@@ -148,9 +200,9 @@ $BuildRecord = @"
 
 - **PyInstaller Version**: ``$PyInstallerVersion``
 - **FFmpeg Archive**: ``$FfmpegArchiveName``
-- **FFmpeg Archive SHA256**: ``$FfmpegSha256``
+- **FFmpeg Archive SHA256**: ``$ProvenanceSha256``
 - **FFmpeg Build Release**: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/$FfmpegReleaseTag
-- **FFmpeg Upstream Commit**: https://github.com/FFmpeg/FFmpeg/commit/$FfmpegCommit
+$ProvenanceCommitLine
 - **FFmpeg Build Info**:
 ``````text
 $FfmpegVerSummary
